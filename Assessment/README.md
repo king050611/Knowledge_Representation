@@ -1,11 +1,11 @@
 # Relic Rush
 
-Relic Rush 是 JC4002 的双人竞速寻宝项目。当前工程骨架包含 SWI-Prolog 入口、七个 P0 模块、课程规划器接入点和架构检查。游戏规则与 PDDL 模型是小组的实现任务。
+Relic Rush 是 JC4002 的双人竞速寻宝项目。Stage 2 已实现 P0 配置、八房间地图、随机或固定开局、世界查询和重置。
 
-在 Assessment 目录运行下面的命令。第一条加载模块并检查入口和规划文件路径。第二条用课程样例检查 Pyperplan。
+在 Assessment 目录运行以下命令。第一条运行架构和世界状态测试，第二条用课程样例检查 Pyperplan。
 
 ```powershell
-swipl -q -s tests/test_architecture.pl -g run_tests -t halt
+swipl -q -s tests/test_architecture.pl -s tests/test_world.pl -g run_tests -t halt
 pwsh -NoProfile -File ./dev/check-environment.ps1
 ```
 
@@ -13,4 +13,8 @@ pwsh -NoProfile -File ./dev/check-environment.ps1
 
 模块职责、待定规则和分阶段验收见 [P0 架构](docs/ARCHITECTURE.md)。
 
-本轮从 [P0 规则确认稿](docs/GAME_DESIGN.md) 开始。小组完成世界状态和测试后，按架构文档中的 W01–W12 验收。世界状态测试只需要 SWI-Prolog。
+Stage 2 的世界状态与边界用例全部通过。可以单独加载世界模块并用固定候选点检查初始遗物。
+
+```powershell
+swipl -q -s src/world.pl -g "initialize_world(s01), relic_state(State), writeln(State)" -t halt
+```

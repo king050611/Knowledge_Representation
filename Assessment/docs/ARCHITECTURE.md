@@ -24,7 +24,7 @@
 
 ## 运行检查的范围
 
-`tests/test_architecture.pl` 用于检查入口加载、课程 runner 可见以及 PDDL 路径解析。`dev/check-environment.ps1` 用于检查 SWI-Prolog 和 Pyperplan 的实际调用。游戏层接入后，再为世界、结算和规划分别添加行为测试。
+`tests/test_architecture.pl` 检查入口加载、课程 runner 可见以及 PDDL 路径解析。`tests/test_world.pl` 检查世界初始化、查询和边界。`dev/check-environment.ps1` 检查 SWI-Prolog 和 Pyperplan 的实际调用。
 
 ## 低风险实现顺序
 
@@ -36,9 +36,14 @@
 
 ## Stage 2 世界状态验收
 
-基础参数和待确认的地图规则见 [P0 规则确认稿](GAME_DESIGN.md)。`config.pl` 提供参数和已有的 PDDL 路径查询。`world.pl` 管理静态地图、角色与遗物的真实状态、已完成 Tick 数和当前局状态。由世界层提供初始化和查询，规则测试直接访问这些接口。
+地图规则见 [P0 规则确认稿](GAME_DESIGN.md)。`config.pl` 提供 `game_parameter/2` 和 `default_pddl_files/2`。`world.pl` 管理地图、角色、遗物、已完成 Tick 数和当前局状态。
 
-小组编写 `tests/test_world.pl` 时使用以下用例。地图定稿后为边界、基地和候选点选定可复现的具体坐标。
+- `initialize_world/0` 随机开局。`initialize_world/1` 接收候选点 ID 或 `position(X, Y)`。无效候选点在重置前被拒绝，成功初始化在一次事务中替换上一局状态。
+- `room/2` 返回 `bounds(Left, Top, Right, Bottom)`。`connected/2` 和 `passage/3` 支持双向查询，通道表示为 `doorway(Axis, Boundary, Low, High)`。`room_at/3` 和 `legal_position/2` 使用相同的坐标归属规则。
+- `base/3` 和 `in_base/3` 查询基地。`actor_position/3` 记录全局坐标，房间归属通过 `room_at/3` 推导。
+- `room_type/2`、`relic_spawn/4`、`relic_state/1`、`current_tick/1` 和 `game_status/1` 提供其余状态查询。初始化后的遗物表示为 `ground(X, Y)`。
+
+世界状态测试采用以下验收用例。
 
 | 编号 | 验证操作 | 预期 |
 | --- | --- | --- |
@@ -60,4 +65,4 @@ v2.0 的边界用例并入同一组验收。固定坐标以 [Stage 2 地图基�
 | E08–E09 | 比较查询前后状态，多次用 S01 与 S03 交替重开 | 查询不修改状态，重开后仍只有两条角色位置、一个遗物、一个 Tick 值和一个运行状态 |
 | E10 | 对空世界和已初始化世界分别尝试无效初始化 | 空世界无部分状态，已有的完整世界保留 |
 
-W01–W12 通过后再进入 Stage 3 基础动作开发。世界状态测试本身只依赖 SWI-Prolog。
+Stage 2 在 SWI-Prolog 11.0.1 上通过验收。架构测试 3/3，W01–W12 通过 12/12，E01–E10 通过 10/10，合并运行通过 25/25。世界状态测试只依赖 SWI-Prolog。
