@@ -1,0 +1,162 @@
+:- module(relic_rush_round, [resolve_round/5]).
+
+:- use_module(config, [game_parameter/2]).
+:- use_module(world_map, [clear_segment/2, in_base/3, within_sight/3, distance/3, on_segment/4]).
+:- use_module(facilities, [travel_limit/3, attack_reach/2, barrier_clear/3, stop_at_barrier/4,
+                           safe_relic_drop/3, facility_turn/4]).
+
+resolve_round(Before, PlayerAction, AiAction, After, Events) :-
+    Tick is Before.tick+1,
+    memberchk(player-actor(P0, PStun), Before.actors),
+    memberchk(ai-actor(A0, AStun), Before.actors),
+    Treasure0 = Before.treasure,
+    propose_move(player, PlayerAction, PStun, P0, Before, PProposal, PE),
+    propose_move(ai, AiAction, AStun, A0, Before, AProposal, AE),
+    resolve_collision(Tick, P0, A0, PProposal, AProposal, P1, A1),
+    ( delivered(Treasure0, P0, A0, P1, A1, Winner) ->
+        P2 = P1, A2 = A1, Treasure = Treasure0,
+        Hit = none, Interaction = [won(Winner)], Status = won(Winner),
+        Effects = effects{equipment:Before.equipment, consumed:[], broken:[], trapped:[]},
+        FacilityEvents = []
+    ; resolve_interaction(Before, Tick, PlayerAction, AiAction, Treasure, Hit, Interaction),
+      cancel_hit_move(Hit, P0, A0, P1, A1, P2, A2),
+      facility_turn(Before, [player-PlayerAction, ai-AiAction], Effects, FacilityEvents),
+      game_parameter(max_ticks, Max),
+      ( Tick >= Max -> Status = draw ; Status = running )
+    ),
+    next_stun(player, Hit, Effects.trapped, PStun, PlayerStun),
+    next_stun(ai, Hit, Effects.trapped, AStun, AiStun),
+    After = state{actors:[player-actor(P2, PlayerStun), ai-actor(A2, AiStun)],
+                  tick:Tick, status:Status, treasure:Treasure, equipment:Effects.equipment,
+                  consumed:Effects.consumed, broken:Effects.broken},
+    move_event(player, PE, P0, PProposal, P1, PlayerEvent),
+    move_event(ai, AE, A0, AProposal, A1, AiEvent),
+    append([PlayerEvent, AiEvent, Interaction, FacilityEvents], Events).
+
+propose_move(Actor, move(Target), Stun, Position, State, To, Event) :-
+    !,
+    ( Stun > 0 -> To = Position, Event = rejected(Actor, stunned)
+    ; speed(Actor, State, Speed),
+      step_towards(Position, Target, Speed, Step),
+      ( \+ clear_segment(Position, Step) -> To = Position, Event = rejected(Actor, wall)
+      ; barrier_clear(State.fixtures, Position, Step) -> To = Step, Event = none
+      ; stop_at_barrier(State.fixtures, Position, Step, To), Event = rejected(Actor, barrier)
+      )
+    ).
+propose_move(_, _, _, Position, _, Position, none).
+
+speed(Actor, State, Speed) :-
+    ( State.treasure == carried(Actor) -> Key = carry_speed ; Key = move_speed ),
+    game_parameter(Key, Basic),
+    memberchk(Actor-Gear, State.equipment), travel_limit(Basic, Gear, Speed).
+
+step_towards(From, Target, Speed, To) :-
+    distance(From, Target, D),
+    ( D =< Speed -> To = Target
+    ; From = position(X, Y), Target = position(TX, TY),
+      NX is X+(TX-X)*(Speed/D), NY is Y+(TY-Y)*(Speed/D),
+      To = position(NX, NY)
+    ).
+
+resolve_collision(Tick, P0, A0, P1, A1, Player, Ai) :-
+    ( paths_clear(P0, P1, A0, A1) -> Player = P1, Ai = A1
+    ; 1 is Tick mod 2 ->
+        choose_separate_moves(P0, P1, A0, A1, Player, Ai)
+    ; choose_separate_moves(A0, A1, P0, P1, Ai, Player)
+    ).
+
+choose_separate_moves(First0, First1, Second0, Second1, First, Second) :-
+    ( First0 \== First1, paths_clear(First0, First1, Second0, Second0) ->
+        First = First1, Second = Second0
+    ; Second0 \== Second1, paths_clear(First0, First0, Second0, Second1) ->
+        First = First0, Second = Second1
+    ; partial_step(First0,First1,Second0,First) -> Second = Second0
+    ; partial_step(Second0,Second1,First0,Second) -> First = First0
+    ; First = First0, Second = Second0
+    ).
+
+partial_step(From, To, Stationary, Stop) :-
+    From \== To,
+    between(1, 9, Back), Ratio is (10-Back)/10,
+    on_segment(From, To, Ratio, Candidate),
+    paths_clear(From, Candidate, Stationary, Stationary), !,
+    Stop = Candidate.
+
+paths_clear(position(PX, PY), position(QX, QY), position(AX, AY), position(BX, BY)) :-
+    X is PX-AX, Y is PY-AY,
+    DX is QX-BX-X, DY is QY-BY-Y,
+    Speed2 is DX*DX+DY*DY,
+    ( Speed2 =:= 0 -> T = 0 ; T is max(0, min(1, -(X*DX+Y*DY)/Speed2)) ),
+    game_parameter(collision_radius, Min),
+    (X+DX*T)^2+(Y+DY*T)^2 >= Min*Min.
+
+move_event(_, rejected(Actor, Reason), _, _, _, [rejected(Actor, Reason)]) :- !.
+move_event(Actor, none, Start, Proposal, End, Events) :-
+    ( Start == End, Start \== Proposal -> Events = [rejected(Actor, collision)]
+    ; Events = [] ).
+
+delivered(carried(player), P0, _, P1, _, player) :- entered_base(player, P0, P1).
+delivered(carried(ai), _, A0, _, A1, ai) :- entered_base(ai, A0, A1).
+
+entered_base(Actor, position(X, Y), position(NX, NY)) :-
+    \+ in_base(Actor, X, Y),
+    once(in_base(Actor, NX, NY)).
+
+resolve_interaction(State, Tick, PlayerAction, AiAction, Treasure, Hit, Events) :-
+    Actors = State.actors, Treasure0 = State.treasure,
+    attack_result(player, PlayerAction, State, PAttack),
+    attack_result(ai, AiAction, State, AAttack),
+    pickup_result(player, PlayerAction, Actors, Treasure0, PTake),
+    pickup_result(ai, AiAction, Actors, Treasure0, ATake),
+    append([PAttack, AAttack, PTake, ATake], Attempts),
+    include(is_rejection, Attempts, Rejections),
+    ( memberchk(hit(Hit, Position), Attempts) ->
+        safe_relic_drop(Position, State.fixtures, Drop),
+        Treasure = ground(Drop, public), Outcome = [dropped(Hit)]
+    ; pick_first(Tick, Attempts, Picker) ->
+        Hit = none, Treasure = carried(Picker), Outcome = [picked(Picker)]
+    ; Hit = none, Treasure = Treasure0, Outcome = []
+    ),
+    append(Rejections, Outcome, Events).
+
+attack_result(Actor, attack, State, Result) :-
+    !,
+    Actors = State.actors,
+    memberchk(Actor-actor(From, Stun), Actors),
+    ( Stun > 0 -> Result = [rejected(Actor, stunned)]
+    ; State.treasure = carried(Target), Target \== Actor,
+      memberchk(Target-actor(To, _), Actors),
+      memberchk(Actor-Gear, State.equipment), attack_reach(Gear, Radius),
+      within_sight(From, To, Radius), barrier_clear(State.fixtures, From, To) ->
+        Result = [hit(Target, To)]
+    ; Result = [rejected(Actor, no_target)]
+    ).
+attack_result(_, _, _, []).
+
+pickup_result(Actor, take, Actors, Treasure, Result) :-
+    !,
+    memberchk(Actor-actor(From, Stun), Actors),
+    ( Stun > 0 -> Result = [rejected(Actor, stunned)]
+    ; Treasure = ground(To, _),
+      game_parameter(pickup_radius, Radius), within_sight(From, To, Radius) ->
+        Result = [take(Actor)]
+    ; Result = [rejected(Actor, no_relic)]
+    ).
+pickup_result(_, _, _, _, []).
+
+pick_first(Tick, Attempts, Actor) :-
+    ( 1 is Tick mod 2 -> Preferred = player ; Preferred = ai ),
+    ( memberchk(take(Preferred), Attempts) -> Actor = Preferred
+    ; once(member(take(Actor), Attempts)) ).
+
+is_rejection(rejected(_, _)).
+
+cancel_hit_move(player, P0, _, _, A1, P0, A1) :- !.
+cancel_hit_move(ai, _, A0, P1, _, P1, A0) :- !.
+cancel_hit_move(none, _, _, P1, A1, P1, A1).
+
+next_stun(Actor, Hit, Trapped, Before, After) :-
+    Remaining is max(0, Before-1),
+    ( Actor == Hit -> game_parameter(stun_ticks, After)
+    ; memberchk(Actor, Trapped) -> game_parameter(trap_stun_ticks, Trap), After is max(Trap,Remaining)
+    ; After = Remaining ).

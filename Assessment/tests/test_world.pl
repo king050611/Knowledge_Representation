@@ -1,15 +1,17 @@
 :- use_module('../src/config', [game_parameter/2]).
 :- use_module('../src/world').
+:- use_module('../src/room_contents', [ground_relic/2, shuffle_contents/4]).
+:- use_module(library(pairs), [pairs_keys_values/3]).
 :- use_module(library(plunit)).
 :- use_module(library(ugraphs), [reachable/3, vertices_edges_to_ugraph/3]).
 
 :- begin_tests(world).
 
 test(w01_room_count_and_size) :-
-    findall(Key-Value, game_parameter(Key, Value), Config),
-    assertion(Config == [room_count-8, room_width-100, room_height-100,
-                         move_speed-10, carry_speed-9, vision_radius-7,
-                         max_ticks-300, passage_width-20]),
+    forall(member(Key-Value, [room_count-8, room_width-100, room_height-100,
+                             move_speed-10, carry_speed-9, vision_radius-7,
+                             max_ticks-300, passage_width-20]),
+           assertion(game_parameter(Key, Value))),
     findall(Bounds, room(_, Bounds), Rooms),
     length(Rooms, 8),
     forall(member(bounds(L, T, R, B), Rooms),
@@ -60,9 +62,10 @@ test(w06_random_spawn_creates_one_ground_relic) :-
 test(w07_all_candidates_are_legal) :-
     initialize_world(s01),
     findall(Id-Room-X-Y, relic_spawn(Id, Room, X, Y), Candidates),
-    assertion(Candidates == [s01-room3-50-250, s02-room5-150-250, s03-room6-250-250]),
-    forall(member(_-Room-X-Y, Candidates),
-           ( findall(Owner, room_at(X, Y, Owner), [Room]),
+    assertion(Candidates == [s01-room5-150-230, s02-room5-150-250, s03-room5-150-270,
+                             s04-room4-150-30, s05-room4-150-50, s06-room4-150-70]),
+    forall(member(Id-Room-X-Y, Candidates),
+           ( initialize_world(Id), findall(Owner, room_at(X, Y, Owner), [Room]),
              \+ room_type(Room, item),
              \+ in_base(_, X, Y),
              \+ actor_position(_, X, Y)
@@ -70,11 +73,12 @@ test(w07_all_candidates_are_legal) :-
 
 test(w08_reinitialization_replaces_state) :-
     initialize_world(s01),
-    once(retract(relic_rush_world:room_type(room1, item))),
-    assertz(relic_rush_world:room_type(room1, normal)),
+    shuffle_room_contents(_),
+    \+ room_contents(room1, room1),
     initialize_world(s03),
-    findall(State, relic_state(State), [ground(250, 250)]),
-    findall(Type, room_type(room1, Type), [item]).
+    findall(State, relic_state(State), [ground(150, 270)]),
+    findall(Type, room_type(room1, Type), [item]),
+    findall(Contents, room_contents(room1, Contents), [room1]).
 
 test(w09_initial_tick) :-
     initialize_world(s01),
@@ -113,7 +117,7 @@ test(e04_door_has_one_owner) :-
            findall(Room, room_at(X, Y, Room), [Expected])).
 
 test(e05_base_spawn_rejected, [fail]) :- initialize_world(position(50, 150)).
-test(e06_item_room_spawn_rejected, [fail]) :- initialize_world(position(150, 50)).
+test(e06_item_room_spawn_rejected, [fail]) :- initialize_world(position(50, 50)).
 test(e07_invalid_spawns_rejected) :-
     \+ initialize_world(position(150, 240)),
     \+ initialize_world(unknown),
@@ -124,19 +128,19 @@ test(e08_queries_have_no_side_effects) :-
     initialize_world(s02),
     world_snapshot(Before),
     findall(Door, passage(room1, _, Door), [_, _]),
-    findall(Spawn, relic_spawn(Spawn, _, _, _), [s01, s02, s03]),
+    findall(Spawn, relic_spawn(Spawn, _, _, _), [s01, s02, s03, s04, s05, s06]),
     once(base(player, room2, position(50, 150))),
     findall(Room, room_at(50, 150, Room), [room2]),
     world_snapshot(After),
     assertion(After == Before).
 
-test(e09_repeated_initialization_keeps_exactly_13_records) :-
+test(e09_repeated_initialization_keeps_expected_state) :-
     forall(member(Spawn, [s01, s03, s01, s03, s01]), initialize_world(Spawn)),
     world_snapshot(state(Actors, Types, Relics, Ticks, Statuses)),
     assertion(Actors == [player-50-150, ai-250-150]),
     assertion(Types == [room1-item, room2-normal, room3-trap, room4-item,
                         room5-normal, room6-trap, room7-normal, room8-item]),
-    assertion(Relics == [ground(50, 250)]),
+    assertion(Relics == [ground(150, 230)]),
     assertion(Ticks == [0]),
     assertion(Statuses == [running]).
 
@@ -149,6 +153,76 @@ test(e10_failed_initialization_preserves_world, [setup(clear_world)]) :-
     world_snapshot(After),
     assertion(After == Before).
 
+test(shuffle_moves_eligible_room_contents_in_one_cycle) :-
+    initialize_world(s01),
+
+    shuffle_room_contents(Moves),
+
+    pairs_keys_values(Moves, Sources, Destinations),
+    msort(Sources, [room1, room3, room4, room5, room6, room8]),
+    Sources = [First|Rest],
+    append(Rest, [First], Destinations),
+    forall(member(From-To, Moves), assertion(room_contents(To, From))),
+    assertion(room_contents(room2, room2)),
+    assertion(room_contents(room7, room7)),
+    memberchk(room5-Destination, Moves),
+    once(room(Destination, bounds(Left, Top, _, _))),
+    RelicX is Left + 50,
+    RelicY is Top + 30,
+    findall(State, relic_state(State), [ground(RelicX, RelicY)]),
+    findall(Type, room_type(_, Type), Types),
+    msort(Types, [item, item, item, normal, normal, normal, trap, trap]).
+
+test(shuffle_preserves_room_object_state) :-
+    ItemRoom = contents(room1, item, []),
+    TrapRoom = contents(room3, trap, [relic(27, 71), barricade(12, 20, destroyed)]),
+    Before = [room1-ItemRoom, room3-TrapRoom],
+    shuffle_contents([room1, room3], Before, After, _),
+    assertion(memberchk(room1-TrapRoom, After)),
+    assertion(memberchk(room3-ItemRoom, After)),
+    findall(State, ground_relic(After, State), [ground(27, 71)]).
+
+test(shuffle_skips_empty_bases_and_each_occupied_room) :-
+    initialize_world(s01),
+    set_test_actor_positions([player-position(100, 250), ai-position(250, 250)]),
+
+    shuffle_room_contents(Moves),
+
+    pairs_keys_values(Moves, Sources, Destinations),
+    EligibleRooms = [room1, room3, room4, room8],
+    msort(Sources, EligibleRooms),
+    msort(Destinations, EligibleRooms),
+    assertion(room_contents(room2, room2)),
+    assertion(room_contents(room7, room7)),
+    assertion(room_contents(room5, room5)),
+    assertion(room_contents(room6, room6)),
+    assertion(actor_position(player, 100, 250)),
+    assertion(actor_position(ai, 250, 250)),
+    findall(X-Y, relic_state(ground(X, Y)), [RelicX-RelicY]),
+    assertion(\+ in_base(_, RelicX, RelicY)).
+
+test(shuffle_keeps_a_ground_relic_in_an_occupied_room) :-
+    initialize_world(s01),
+    set_test_actor_positions([player-position(150, 250), ai-position(250, 150)]),
+    shuffle_room_contents(Moves),
+    \+ memberchk(room5-_, Moves),
+    findall(State, relic_state(State), [ground(150, 230)]).
+
+test(shuffle_requires_a_running_world, [setup(clear_world), fail]) :-
+    shuffle_room_contents(_).
+
+test(random_openings_avoid_the_previous_exact_location) :-
+    initialize_world(s02),
+    initialize_world,
+    once(relic_state(First)),
+    assertion(First \== ground(150,250)),
+    initialize_world,
+    once(relic_state(Second)),
+    assertion(First \== Second),
+    findall(Type, room_type(_,Type), Types),
+    msort(Types,[item,item,item,normal,normal,normal,trap,trap]),
+    assertion(room_contents(room2,room2)), assertion(room_contents(room7,room7)).
+
 world_snapshot(state(Actors, Types, Relics, Ticks, Statuses)) :-
     findall(Actor-X-Y, actor_position(Actor, X, Y), Actors),
     findall(Room-Type, room_type(Room, Type), Types),
@@ -156,11 +230,13 @@ world_snapshot(state(Actors, Types, Relics, Ticks, Statuses)) :-
     findall(Tick, current_tick(Tick), Ticks),
     findall(Status, game_status(Status), Statuses).
 
+% World fixtures can arrange later-turn positions before movement is implemented.
+set_test_actor_positions(Actors) :-
+    findall(Actor-actor(Position, 0), member(Actor-Position, Actors), Positions),
+    once(retract(relic_rush_world:live_world(world(_, Contents, Tick, Status, Treasure)))),
+    assertz(relic_rush_world:live_world(world(Positions, Contents, Tick, Status, Treasure))).
+
 clear_world :-
-    retractall(relic_rush_world:actor_position(_, _, _)),
-    retractall(relic_rush_world:room_type(_, _)),
-    retractall(relic_rush_world:relic_state(_)),
-    retractall(relic_rush_world:current_tick(_)),
-    retractall(relic_rush_world:game_status(_)).
+    retractall(relic_rush_world:live_world(_)).
 
 :- end_tests(world).

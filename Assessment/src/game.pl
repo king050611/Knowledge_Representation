@@ -1,12 +1,90 @@
-:- module(relic_rush_game, [start/0]).
+:- module(relic_rush_game, [start/0, start_match/3, play_turn/4, map_view/1]).
 
-:- use_module(config, []).
-:- use_module(world, []).
-:- use_module(knowledge_base, []).
-:- use_module(player, []).
-:- use_module(adversary, []).
+:- use_module(world, [initialize_world/0, initialize_world/1, world_snapshot/1, apply_round/3]).
+:- use_module(world_map, [room/2, passage/3, base/3]).
+:- use_module(knowledge_base, [observe/5, public_events/2]).
+:- use_module(adversary, [new_adversary/1, refresh_adversary/2, adversary_action/6]).
+:- use_module(player, [player_action/3, text_command/2]).
+:- use_module(library(readutil), [read_line_to_string/2]).
 
-% Temporary project entry point. Replace its body when the game loop is wired.
+% Session-local controller data. Only the world module writes match state.
+start_match(Backend, Spawn, Session) :-
+    once(prepare_match(Backend, Spawn, Session)).
+
+prepare_match(Backend, Spawn, Session) :-
+    ( Spawn == random -> initialize_world ; initialize_world(Spawn) ),
+    new_adversary(Bot),
+    world_snapshot(State),
+    observe(player, State, [], PlayerMemory, View),
+    observe(ai, State, [], AiMemory, _),
+    Session = session{backend:Backend, bot:Bot, player:PlayerMemory, ai:AiMemory,
+                      engine:ready, view:View}.
+
+play_turn(Command, Session, Next, Events) :-
+    once(step_match(Command, Session, Next, Events)).
+
+step_match(Command, Session, Next, Events) :-
+    Session.view.status == running,
+    ( once(player_action(Command, Session.view.position, PlayerAction)) ->
+        Feedback = []
+    ; PlayerAction = wait, Feedback = [rejected(player, invalid_command)]
+    ),
+    world_snapshot(Before),
+    observe(ai, Before, Session.ai, _, AiView),
+    adversary_action(AiView, Session.backend, Session.bot, Bot0, AiAction, PlannedWith),
+    ( PlannedWith == ready -> Engine = Session.engine ; Engine = PlannedWith ),
+    apply_round(PlayerAction, AiAction, AllEvents),
+    public_events(AllEvents, Public),
+    append(Feedback, Public, Events),
+    ( memberchk(refreshed, AllEvents) ->
+        PreviousPlayer = [], PreviousAi = [], refresh_adversary(Bot0, Bot)
+    ; PreviousPlayer = Session.player, PreviousAi = Session.ai, Bot = Bot0
+    ),
+    world_snapshot(After),
+    observe(player, After, PreviousPlayer, PlayerMemory, View),
+    observe(ai, After, PreviousAi, AiMemory, _),
+    Next = Session.put(_{bot:Bot, player:PlayerMemory, ai:AiMemory, engine:Engine, view:View}).
+
+map_view(Map) :-
+    findall(_{id:Room, bounds:[L,T,R,B], base:Base},
+            ( room(Room, bounds(L,T,R,B)),
+              ( base(Actor, Room, _) -> Base = Actor ; Base = none )
+            ), Rooms),
+    findall(_{axis:Axis, fixed:Fixed, low:Low, high:High},
+            ( passage(A, B, doorway(Axis, Fixed, Low, High)), A @< B ), Doors),
+    Map = map{rooms:Rooms, doors:Doors}.
+
 start :-
-    format(user_error, 'Relic Rush modules loaded. The game loop is pending.~n', []),
-    fail.
+    ( absolute_file_name(path(pyperplan), Exe, [access(execute), file_errors(fail)]) ->
+        Backend = command(Exe, [])
+    ; Backend = none ),
+    start_match(Backend, random, Session),
+    commands,
+    show(Session.view),
+    play_console(Session).
+
+commands :-
+    writeln('n/s/e/w/ne/nw/se/sw | move X Y | take | attack | take_item | use slow/reach | break | wait | look | help | quit').
+
+show(View) :-
+    format('Tick ~w  ~w  ~w  treasure=~w  enemy=~w  status=~w~n',
+           [View.tick, View.room, View.position, View.treasure, View.enemy, View.status]).
+
+play_console(Session) :-
+    ( Session.view.status \== running -> true
+    ; write('> '), flush_output,
+      read_line_to_string(user_input, Line),
+      ( Line == end_of_file -> true
+      ; ( once(text_command(Line, Command)) -> true ; Command = invalid ),
+        console_command(Command, Session)
+      )
+    ).
+
+console_command(quit, _) :- !.
+console_command(help, Session) :- !, commands, play_console(Session).
+console_command(look, Session) :- !, show(Session.view), play_console(Session).
+console_command(Command, Session) :-
+    play_turn(Command, Session, Next, Events),
+    forall(member(Event, Events), writeln(Event)),
+    show(Next.view),
+    play_console(Next).

@@ -1,5 +1,5 @@
 # Relic Rush PDDL
 
-`domain.pddl` 和 `problem.pddl` 是项目规划模型的预留位置。课程样例留在项目根目录，通过 `dev/check-environment.ps1` 独立验证。
+`domain.pddl` 定义房间之间的移动动作。`problem.pddl` 是开局示例，规划 AI 从 `room7` 到 `room5` 搜索。可用 `pyperplan pddl/domain.pddl pddl/problem.pddl` 单独验证。课程样例留在项目根目录，通过 `dev/check-environment.ps1` 独立验证。
 
-`src/config.pl` 根据源文件位置解析这两个路径。保留一份初始规划问题用于复现默认计划，游戏中生成的问题写到各次规划独立的临时目录。每次问题生成只使用 AI 的知识快照，动态问题及其 `.soln` 文件随该次规划一并清理。
+每次路线请求使用公开房间连接、AI 当前房间和从观察中选出的目标房间。动态问题写到独立临时目录，读取并验证路线后清理问题和 `.soln` 文件。Prolog 负责在门洞处移动、检查合法性，以及根据搜索结果、宝物归属和刷新事件改变目标。外部规划失败时使用本地最短路径。

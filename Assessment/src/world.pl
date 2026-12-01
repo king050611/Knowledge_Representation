@@ -1,7 +1,9 @@
 :- module(relic_rush_world,
           [ initialize_world/0,
             initialize_world/1,
+            shuffle_room_contents/1,
             room/2,
+            room_contents/2,
             room_at/3,
             legal_position/2,
             connected/2,
@@ -12,170 +14,142 @@
             room_type/2,
             relic_spawn/4,
             relic_state/1,
+            world_snapshot/1,
+            apply_round/3,
             current_tick/1,
             game_status/1
           ]).
 
+:- reexport(world_map,
+            [ room/2, room_at/3, legal_position/2, connected/2, passage/3,
+              base/3, in_base/3
+            ]).
+:- reexport(room_contents, [relic_spawn/4]).
+:- use_module(room_contents,
+              [ initial_room_contents/3, room_contents_id/3, room_contents_type/3,
+                ground_relic/2, shuffle_contents/4, update_ground_relic/4,
+                room_fixtures/2, update_fixtures/4
+              ]).
 :- use_module(config, [game_parameter/2]).
+:- use_module(facilities, [empty_equipment/1]).
+:- use_module(round_rules, [resolve_round/5]).
 :- use_module(library(random), [random_member/2]).
 
-:- dynamic actor_position/3, room_type/2, relic_state/1, current_tick/1, game_status/1.
+% The world module commits all changes to the current match together.
+:- dynamic live_world/1.
 
-% room_layout(Room, Column, Row, InitialType). Rows increase downwards.
-room_layout(room1, 0, 0, item).
-room_layout(room2, 0, 1, normal).
-room_layout(room3, 0, 2, trap).
-room_layout(room4, 1, 0, item).
-room_layout(room5, 1, 2, normal).
-room_layout(room6, 2, 2, trap).
-room_layout(room7, 2, 1, normal).
-room_layout(room8, 2, 0, item).
+actor_position(Actor, X, Y) :-
+    live_world(world(Actors, _, _, _, _)),
+    member(Actor-actor(position(X, Y), _), Actors).
 
-connection(room1, room2).
-connection(room2, room3).
-connection(room3, room5).
-connection(room5, room6).
-connection(room6, room7).
-connection(room7, room8).
-connection(room8, room4).
-connection(room4, room1).
+room_contents(Room, Id) :-
+    live_world(world(_, Contents, _, _, _)),
+    room_contents_id(Contents, Room, Id).
 
-home_room(player, room2).
-home_room(ai, room7).
+room_type(Room, Type) :-
+    live_world(world(_, Contents, _, _, _)),
+    room_contents_type(Contents, Room, Type).
 
-spawn_room(s01, room3).
-spawn_room(s02, room5).
-spawn_room(s03, room6).
+relic_state(State) :-
+    live_world(world(_, Contents, _, _, meta(Marker,_,_))),
+    ( Marker = carried(_) -> State = Marker ; ground_relic(Contents, State) ).
 
-room(Room, bounds(Left, Top, Right, Bottom)) :-
-    room_layout(Room, Column, Row, _),
-    game_parameter(room_width, Width),
-    game_parameter(room_height, Height),
-    Left is Column * Width,
-    Top is Row * Height,
-    Right is Left + Width,
-    Bottom is Top + Height.
+current_tick(Tick) :-
+    live_world(world(_, _, Tick, _, _)).
 
-room_center(Room, position(X, Y)) :-
-    room(Room, bounds(Left, Top, Right, Bottom)),
-    X is (Left + Right) / 2,
-    Y is (Top + Bottom) / 2.
+game_status(Status) :-
+    live_world(world(_, _, _, Status, _)).
 
-connected(A, B) :- connection(A, B).
-connected(A, B) :- connection(B, A).
+world_snapshot(Snapshot) :-
+    live_world(World),
+    once(match_snapshot(World, Snapshot)).
 
-% passage(A, B, doorway(Axis, Boundary, Low, High)).
-% Axis identifies the fixed coordinate. Low and High are inclusive.
-passage(A, B, Doorway) :-
-    ( connection(A, B)
-    ; connection(B, A)
+match_snapshot(world(Actors, Contents, Tick, Status, meta(Marker,Equipment,_)), Snapshot) :-
+    ( Marker = carried(_) -> Treasure = Marker
+    ; ground_relic(Contents, ground(X, Y)), Treasure = ground(position(X, Y), Marker)
     ),
-    room(A, BoundsA),
-    room(B, BoundsB),
-    common_edge(BoundsA, BoundsB, Axis, Boundary, Start, End),
-    game_parameter(passage_width, Width),
-    Width > 0,
-    Width =< End - Start,
-    Low is (Start + End - Width) / 2,
-    High is (Start + End + Width) / 2,
-    Doorway = doorway(Axis, Boundary, Low, High).
-
-common_edge(bounds(LeftA, TopA, RightA, BottomA),
-            bounds(LeftB, TopB, RightB, BottomB), x, X, Start, End) :-
-    adjoining_coordinate(LeftA, RightA, LeftB, RightB, X),
-    Start is max(TopA, TopB),
-    End is min(BottomA, BottomB).
-common_edge(bounds(LeftA, TopA, RightA, BottomA),
-            bounds(LeftB, TopB, RightB, BottomB), y, Y, Start, End) :-
-    adjoining_coordinate(TopA, BottomA, TopB, BottomB, Y),
-    Start is max(LeftA, LeftB),
-    End is min(RightA, RightB).
-
-adjoining_coordinate(_, High, Low, _, High) :- High =:= Low.
-adjoining_coordinate(Low, _, _, High, Low) :- Low =:= High.
-
-% room_at(+X, +Y, ?Room) succeeds once for a legal interior or door point.
-room_at(X, Y, Room) :-
-    number(X),
-    number(Y),
-    ( interior_point(X, Y, Owner)
-    ; passage(A, B, Doorway),
-      A @< B,
-      on_doorway(Doorway, X, Y),
-      doorway_owner(Doorway, A, B, Owner)
-    ),
-    Room = Owner.
-
-interior_point(X, Y, Room) :-
-    room(Room, bounds(Left, Top, Right, Bottom)),
-    Left < X, X < Right,
-    Top < Y, Y < Bottom.
-
-on_doorway(doorway(x, Boundary, Low, High), X, Y) :-
-    X =:= Boundary, Low =< Y, Y =< High.
-on_doorway(doorway(y, Boundary, Low, High), X, Y) :-
-    Y =:= Boundary, Low =< X, X =< High.
-
-% Vertical doors belong to the middle column. Horizontal doors belong to the
-% room above the boundary (lower Y).
-doorway_owner(doorway(x, _, _, _), A, B, Owner) :-
-    ( room_layout(A, 1, _, _) -> Owner = A ; Owner = B ).
-doorway_owner(doorway(y, Boundary, _, _), A, B, Owner) :-
-    room(A, bounds(_, _, _, BottomA)),
-    ( BottomA =:= Boundary -> Owner = A ; Owner = B ).
-
-legal_position(X, Y) :- room_at(X, Y, _).
-
-base(Actor, Room, Spawn) :-
-    home_room(Actor, Room),
-    room_center(Room, Spawn).
-
-in_base(Actor, X, Y) :-
-    home_room(Actor, Room),
-    room_at(X, Y, Room).
-
-relic_spawn(Id, Room, X, Y) :-
-    spawn_room(Id, Room),
-    room_center(Room, position(X, Y)),
-    interior_point(X, Y, Room),
-    room_layout(Room, _, _, Type),
-    Type \== item,
-    \+ in_base(_, X, Y),
-    \+ base(_, _, position(X, Y)).
+    findall(Room-Type, room_contents_type(Contents, Room, Type), Types),
+    room_fixtures(Contents, Fixtures),
+    Snapshot = state{actors:Actors, tick:Tick, status:Status, treasure:Treasure,
+                     types:Types, equipment:Equipment, fixtures:Fixtures}.
 
 initialize_world :-
+    with_mutex(relic_rush_world, transaction(randomize_world)).
+
+randomize_world :-
     findall(position(X, Y), relic_spawn(_, _, X, Y), Candidates),
-    random_member(position(X, Y), Candidates),
-    reset_world(X, Y).
+    ( live_world(world(_,_,_,_,meta(_,_,Previous))), selectchk(Previous,Candidates,Alternatives) ->
+        Pool = Alternatives
+    ; Pool = Candidates ),
+    random_member(Spawn, Pool),
+    reset_world(random, Spawn).
 
 % A fixed scenario takes a spawn ID (such as s01) or position(X, Y).
 initialize_world(Spawn) :-
     ground(Spawn),
-    once(fixed_spawn(Spawn, X, Y)),
-    reset_world(X, Y).
+    once(fixed_spawn(Spawn, Position)),
+    with_mutex(relic_rush_world, transaction(reset_world(fixed, Position))).
 
-fixed_spawn(position(X, Y), SpawnX, SpawnY) :-
+fixed_spawn(position(X, Y), position(SpawnX, SpawnY)) :-
     number(X),
     number(Y),
     relic_spawn(_, _, SpawnX, SpawnY),
     X =:= SpawnX,
     Y =:= SpawnY.
-fixed_spawn(Id, X, Y) :-
+fixed_spawn(Id, position(X, Y)) :-
     atom(Id),
     relic_spawn(Id, _, X, Y).
 
-reset_world(X, Y) :-
-    with_mutex(relic_rush_world_reset, transaction(replace_world(X, Y))).
+reset_world(Mode, Spawn) :-
+    initial_room_contents(Mode, Spawn, Contents),
+    findall(Actor-actor(Position, 0), base(Actor, _, Position), Actors),
+    empty_equipment(Equipment),
+    store_world(world(Actors, Contents, 0, running, meta(hidden, Equipment, Spawn))).
 
-replace_world(X, Y) :-
-    retractall(actor_position(_, _, _)),
-    retractall(room_type(_, _)),
-    retractall(relic_state(_)),
-    retractall(current_tick(_)),
-    retractall(game_status(_)),
-    forall(room_layout(Room, _, _, Type), assertz(room_type(Room, Type))),
-    forall(base(Actor, _, position(SpawnX, SpawnY)),
-           assertz(actor_position(Actor, SpawnX, SpawnY))),
-    assertz(relic_state(ground(X, Y))),
-    assertz(current_tick(0)),
-    assertz(game_status(running)).
+% Moves records From-To pairs for the contents that moved.
+shuffle_room_contents(Moves) :-
+    with_mutex(relic_rush_world, transaction(shuffle_live_rooms(Moves))).
+
+shuffle_live_rooms(Moves) :-
+    live_world(world(Actors, Before, Tick, running, Marker)),
+    shuffle_rooms(Actors, Before, After, Moves),
+    store_world(world(Actors, After, Tick, running, Marker)).
+
+shuffle_rooms(Actors, Before, After, Moves) :-
+    findall(Room,
+            ( room(Room, _),
+              \+ base(_, Room, _),
+              \+ occupied_room(Actors, Room)
+            ),
+            EligibleRooms),
+    shuffle_contents(EligibleRooms, Before, After, Moves).
+
+occupied_room(Actors, Room) :-
+    member(_-actor(position(X, Y), _), Actors),
+    room_at(X, Y, Room).
+
+apply_round(PlayerAction, AiAction, Events) :-
+    with_mutex(relic_rush_world, transaction(apply_live_round(PlayerAction, AiAction, Events))).
+
+apply_live_round(PlayerAction, AiAction, Events) :-
+    live_world(World), World = world(_, BeforeContents, _, running, meta(_,_,Opening)),
+    match_snapshot(World, Before),
+    resolve_round(Before, PlayerAction, AiAction, After, RoundEvents),
+    update_ground_relic(Before.treasure, After.treasure, BeforeContents, WithTreasure),
+    update_fixtures(After.consumed, After.broken, WithTreasure, Contents),
+    ( After.status == running, game_parameter(refresh_interval, Interval),
+      0 is After.tick mod Interval ->
+        shuffle_rooms(After.actors, Contents, FinalContents, _),
+        append(RoundEvents, [refreshed], Events)
+    ; FinalContents = Contents, Events = RoundEvents
+    ),
+    treasure_marker(After.treasure, Marker),
+    store_world(world(After.actors, FinalContents, After.tick, After.status,
+                      meta(Marker,After.equipment,Opening))).
+
+treasure_marker(ground(_, Visibility), Visibility).
+treasure_marker(carried(Actor), carried(Actor)).
+
+store_world(World) :-
+    retractall(live_world(_)),
+    assertz(live_world(World)).
