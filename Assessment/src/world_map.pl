@@ -9,6 +9,7 @@
             clear_segment/2,
             safe_drop/2,
             distance/3,
+            cardinal_target/3,
             on_segment/4,
             segment_distance/4,
             within_sight/3,
@@ -176,8 +177,16 @@ within_sight(From, To, Radius) :-
 distance(position(X, Y), position(TX, TY), D) :-
     D is sqrt((TX-X)^2+(TY-Y)^2).
 
+% Project onto one axis at a time, preferring the larger remaining distance.
+cardinal_target(position(X, Y), position(TX, TY), AxisTarget) :-
+    ( abs(TX-X) >= abs(TY-Y) -> Axes = [x,y] ; Axes = [y,x] ),
+    member(Axis, Axes),
+    ( Axis == x -> TX =\= X, AxisTarget = position(TX, Y)
+    ; TY =\= Y, AxisTarget = position(X, TY) ).
+
 on_segment(position(X,Y), position(TX,TY), T, position(PX,PY)) :-
-    PX is X+(TX-X)*T, PY is Y+(TY-Y)*T.
+    ( TX =:= X -> PX = X ; PX is X+(TX-X)*T ),
+    ( TY =:= Y -> PY = Y ; PY is Y+(TY-Y)*T ).
 
 segment_distance(position(X,Y), position(AX,AY), position(BX,BY), D) :-
     VX is BX-AX, VY is BY-AY, Len2 is VX*VX+VY*VY,

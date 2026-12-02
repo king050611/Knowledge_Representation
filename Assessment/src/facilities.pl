@@ -1,27 +1,47 @@
 :- module(relic_rush_facilities,
-          [ initial_objects/3, empty_equipment/1, travel_limit/3, attack_reach/2,
+          [ initial_objects/3, relocate_potion/3, empty_equipment/1, attack_reach/2,
             barrier_clear/3, stop_at_barrier/4, safe_relic_drop/3, facility_turn/4
           ]).
 
 :- use_module(config, [game_parameter/2]).
 :- use_module(world_map, [distance/3, within_sight/3, safe_drop/2, room_at/3, room/2,
                           on_segment/4, segment_distance/4]).
-:- use_module(library(random), [random_member/2]).
+:- use_module(library(lists), [select/4, numlist/3]).
+:- use_module(library(random), [random_member/2, random_permutation/2]).
 
 initial_objects(Room, Type, Objects) :-
-    ( Type == item -> random_member(Potion, [slow, reach]), Items = [potion(50, 50, Potion)]
-    ; Type == trap -> Items = [potion(50, 50, trap)]
+    ( Type == item -> random_member(Potion, [stun, reach]), Items = [potion(none, none, Potion)]
+    ; Type == trap -> Items = [potion(none, none, trap)]
     ; Items = [] ),
-    ( memberchk(Room, [room1, room8]) -> Objects = [barricade(64, 66, active)|Items]
-    ; Objects = Items ).
+    ( memberchk(Room, [room1, room8]) -> Fixtures = [barricade(64, 66, active)|Items]
+    ; Fixtures = Items ),
+    relocate_potion(Room, Fixtures, Objects).
 
-empty_equipment([player-gear([],0,0,none), ai-gear([],0,0,none)]).
+relocate_potion(Room, Objects, Placed) :-
+    ( select(potion(OldX, OldY, Kind), Objects, potion(X, Y, Kind), Placed) ->
+        potion_position(Room, Objects, position(OldX, OldY), position(X, Y))
+    ; Placed = Objects ).
 
-travel_limit(Basic, gear(_,Slow,_,_), Limit) :-
-    ( Slow > 0 -> game_parameter(slow_multiplier, Factor), Limit is Basic*Factor
-    ; Limit = Basic ).
+potion_position(Room, Objects, Previous, position(X, Y)) :-
+    once(room(Room, bounds(Left, Top, Right, Bottom))),
+    game_parameter(potion_margin, Margin),
+    MaxX is Right-Left-Margin, MaxY is Bottom-Top-Margin,
+    numlist(Margin, MaxX, LocalX), random_permutation(LocalX, ShuffledX),
+    numlist(Margin, MaxY, LocalY), random_permutation(LocalY, ShuffledY),
+    findall(Center-Radius,
+            ( member(Object, Objects), potion_clearance(Object, Center, Radius) ), Reserved),
+    member(X, ShuffledX), member(Y, ShuffledY),
+    position(X, Y) \== Previous,
+    \+ ( member(Center-Radius, Reserved), distance(position(X, Y), Center, D), D < Radius ), !.
 
-attack_reach(gear(_,_,Reach,_), Radius) :-
+potion_clearance(barricade(X, Y, active), position(X, Y), Radius) :-
+    game_parameter(drop_margin, Margin), exclusion_radius(barrier(active), Margin, Radius).
+potion_clearance(relic(X, Y), position(X, Y), Radius) :-
+    game_parameter(drop_margin, Radius).
+
+empty_equipment([player-gear([],0,none), ai-gear([],0,none)]).
+
+attack_reach(gear(_,Reach,_), Radius) :-
     ( Reach > 0 -> game_parameter(boosted_attack_radius, Radius)
     ; game_parameter(attack_radius, Radius) ).
 
@@ -66,7 +86,7 @@ exclusion_radius(barrier(active), Margin, Radius) :-
 
 facility_turn(Before, Actions, Result, Events) :-
     maplist(decay, Before.equipment, Equipment),
-    Start = effects{equipment:Equipment, consumed:[], broken:[], trapped:[]},
+    Start = effects{equipment:Equipment, consumed:[], broken:[], stuns:[]},
     Tick is Before.tick+1,
     ( 1 is Tick mod 2 -> Order = [player,ai] ; Order = [ai,player] ),
     Order = [First,Second],
@@ -74,8 +94,8 @@ facility_turn(Before, Actions, Result, Events) :-
     facility_action(Second, Actions, Before, Middle, Result, SecondEvents),
     append(FirstEvents, SecondEvents, Events).
 
-decay(Actor-gear(Bag,Slow,Reach,_), Actor-gear(Bag,S,R,none)) :-
-    S is max(0,Slow-1), R is max(0,Reach-1).
+decay(Actor-gear(Bag,Reach,_), Actor-gear(Bag,Remaining,none)) :-
+    Remaining is max(0, Reach-1).
 
 facility_action(Actor, Actions, Before, In, Out, Events) :-
     memberchk(Actor-Action, Actions),
@@ -94,21 +114,20 @@ perform(take_item, Actor, Position, Before, In, Out, Events) :-
     ( nearby_fixture(item(Kind), Position, Radius, Before.fixtures, In.consumed, Id) ->
         collect_item(Kind, Actor, Id, In, Out, Events)
     ; Out = In, Events = [rejected(Actor, no_item)] ).
-perform(use(Kind), Actor, Position, Before, In, Out, Events) :-
-    memberchk(Actor-gear(Bag,Slow,Reach,Break), In.equipment),
+perform(use(Kind), Actor, _, Before, In, Out, Events) :-
+    memberchk(Actor-gear(Bag,Reach,Break), In.equipment),
     ( selectchk(Kind, Bag, Rest) ->
-        replace_gear(Actor, gear(Rest,Slow,Reach,Break), In.equipment, Used),
-        ( apply_potion(Kind, Actor, Position, Before.actors, Used, Equipment) ->
-            Out = In.put(equipment, Equipment), Events = [used(Actor, Kind)]
-        ; Out = In, Events = [rejected(Actor, no_visible_target)] )
+        replace_gear(Actor, gear(Rest,Reach,Break), In.equipment, Used),
+        apply_potion(Kind, Actor, Before.actors, In.put(equipment, Used), Out),
+        Events = [used(Actor, Kind)]
     ; Out = In, Events = [rejected(Actor, no_potion)] ).
 perform(break, Actor, Position, Before, In, Out, Events) :-
     game_parameter(barricade_reach, Radius),
     ( nearby_fixture(barrier(active), Position, Radius, Before.fixtures, In.broken, Id) ->
-        memberchk(Actor-gear(_,_,_,Previous), Before.equipment),
+        memberchk(Actor-gear(_,_,Previous), Before.equipment),
         ( Previous == Id -> Out = In.put(broken, [Id|In.broken]), Events = [broke(Actor)]
-        ; memberchk(Actor-gear(Bag,S,R,_), In.equipment),
-          replace_gear(Actor, gear(Bag,S,R,Id), In.equipment, Equipment),
+        ; memberchk(Actor-gear(Bag,Reach,_), In.equipment),
+          replace_gear(Actor, gear(Bag,Reach,Id), In.equipment, Equipment),
           Out = In.put(equipment, Equipment), Events = [breaking(Actor)]
         )
     ; Out = In, Events = [rejected(Actor, no_barrier)] ).
@@ -122,26 +141,26 @@ nearby_fixture(Kind, Position, Radius, Fixtures, Unavailable, Id) :-
     memberchk(fixture(Id,Kind,_), Fixtures).
 
 collect_item(trap, Actor, Id, In, Out, [trapped(Actor)]) :-
-    !, Out = In.put(_{consumed:[Id|In.consumed], trapped:[Actor|In.trapped]}).
+    !, game_parameter(trap_stun_ticks, Duration),
+    Out = In.put(_{consumed:[Id|In.consumed], stuns:[trap(Actor,Duration)|In.stuns]}).
 collect_item(Kind, Actor, Id, In, Out, Events) :-
-    memberchk(Actor-gear(Bag,Slow,Reach,Break), In.equipment),
+    memberchk(Actor-gear(Bag,Reach,Break), In.equipment),
     length(Bag, Items), game_parameter(inventory_capacity, Max),
     ( Items < Max ->
-        replace_gear(Actor, gear([Kind|Bag],Slow,Reach,Break), In.equipment, Equipment),
+        replace_gear(Actor, gear([Kind|Bag],Reach,Break), In.equipment, Equipment),
         Out = In.put(_{consumed:[Id|In.consumed], equipment:Equipment}),
         Events = [item_taken(Actor,Kind)]
     ; Out = In, Events = [rejected(Actor, bag_full)] ).
 
-apply_potion(reach, Actor, _, _, Before, After) :-
-    memberchk(Actor-gear(Bag,Slow,_,Break), Before),
-    game_parameter(potion_duration, Duration),
-    replace_gear(Actor, gear(Bag,Slow,Duration,Break), Before, After).
-apply_potion(slow, Actor, Position, Actors, Before, After) :-
-    member(Target-actor(At,_), Actors), Target \== Actor,
-    game_parameter(vision_radius, Radius), within_sight(Position, At, Radius),
-    memberchk(Target-gear(Bag,_,Reach,Break), Before),
-    game_parameter(potion_duration, Duration),
-    replace_gear(Target, gear(Bag,Duration,Reach,Break), Before, After).
+apply_potion(reach, Actor, _, In, Out) :-
+    memberchk(Actor-gear(Bag,_,Break), In.equipment),
+    game_parameter(reach_potion_ticks, Duration),
+    replace_gear(Actor, gear(Bag,Duration,Break), In.equipment, Equipment),
+    Out = In.put(equipment, Equipment).
+apply_potion(stun, Actor, Actors, In, Out) :-
+    selectchk(Actor-_, Actors, [Target-_]),
+    game_parameter(stun_potion_ticks, Duration),
+    Out = In.put(stuns, [potion(Target,Duration)|In.stuns]).
 
 replace_gear(Actor, Gear, Before, [Actor-Gear|Others]) :-
     selectchk(Actor-_, Before, Others).

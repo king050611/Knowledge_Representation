@@ -26,10 +26,11 @@ PLAYER = "#64ead4"
 RIVAL = "#ff8c86"
 RELIC = "#ffcf6e"
 POTION = "#9bc7ff"
+PICKUP_RANGE = "#86dcff"
 BARRIER = "#e39a62"
 FONT = "Microsoft YaHei UI" if os.name == "nt" else "TkDefaultFont"
-MOVEMENT_KEYS = {"w": (0,-1), "up": (0,-1), "s": (0,1), "down": (0,1),
-                 "a": (-1,0), "left": (-1,0), "d": (1,0), "right": (1,0)}
+MOVEMENT_KEYS = {"w": "n", "up": "n", "s": "s", "down": "s",
+                 "a": "w", "left": "w", "d": "e", "right": "e"}
 
 
 class Engine:
@@ -77,12 +78,17 @@ class Board(tk.Canvas):
         super().__init__(parent, bg=BACKGROUND, highlightthickness=0)
         self.state = None
         self.board = None
-        self.radius = 7
         self.origin = (0, 0)
         self.map_origin = (0, 0)
         self.scale = 1
         self.bind("<Configure>", lambda _: self.redraw())
-        self.bind("<Button-1>", lambda event: on_click(self.to_world(event.x, event.y)))
+        self.bind("<Button-1>", lambda event: on_click(self.click_target(event.x, event.y)))
+
+    def click_target(self, x, y):
+        for item in self.find_overlapping(x-3, y-3, x+3, y+3):
+            if "floor_treasure" in self.gettags(item):
+                return self.state["treasure"]["position"]
+        return self.to_world(x, y)
 
     def to_world(self, x, y):
         left, top = self.origin
@@ -97,7 +103,6 @@ class Board(tk.Canvas):
     def show(self, state):
         self.state = state
         self.board = state.get("map", self.board)
-        self.radius = state.get("radius", self.radius)
         self.redraw()
 
     def redraw(self):
@@ -111,6 +116,7 @@ class Board(tk.Canvas):
         map_height = max(room["bounds"][3] for room in self.board["rooms"])-self.map_origin[1]
         self.scale = min(max(10, width-34)/map_width, max(10, height-34)/map_height)
         self.origin = ((width-map_width*self.scale)/2, (height-map_height*self.scale)/2)
+        ai_room = self.state.get("ai", {}).get("room")
         for room in self.board["rooms"]:
             l, t, r, b = room["bounds"]
             x0, y0 = self.point(l, t)
@@ -118,7 +124,10 @@ class Board(tk.Canvas):
             own = room["base"] == "player"
             enemy = room["base"] == "ai"
             fill = "#193c40" if own else "#472f39" if enemy else FLOOR
-            self.create_rectangle(x0, y0, x1, y1, fill=fill, outline=WALL, width=2)
+            observed_by_player = room["id"] == self.state["room"]
+            observed_by_ai = room["id"] == ai_room
+            outline = PLAYER if observed_by_player else RIVAL if observed_by_ai else WALL
+            self.create_rectangle(x0, y0, x1, y1, fill=fill, outline=outline, width=2)
             label = "你的基地" if own else "AI 基地" if enemy else room["id"].replace("room", "房间 ")
             self.create_text((x0+x1)/2, y0+18, text=label, fill=TEXT if own or enemy else MUTED,
                              font=(FONT, 10, "bold"))
@@ -130,17 +139,26 @@ class Board(tk.Canvas):
             d, lo, hi = door["fixed"], door["low"], door["high"]
             begin, end = ((d, lo), (d, hi)) if door["axis"] == "x" else ((lo, d), (hi, d))
             self.create_line(*self.point(*begin), *self.point(*end), fill="#80aeb6", width=4)
-        px, py = self.point(*self.state["position"])
-        radius = self.radius*self.scale
-        self.create_oval(px-radius, py-radius, px+radius, py+radius,
-                         outline=PLAYER, width=1, dash=(3, 3))
+        trace = self.state.get("ai", {}).get("trace")
+        if trace and trace["from"] != trace["to"]:
+            self.create_line(*self.point(*trace["from"]), *self.point(*trace["to"]),
+                             fill=RIVAL, dash=(4, 3), width=2, arrow=tk.LAST, tags=("ai_step",))
+        player_ranges = self.state["ranges"]
+        ai_ranges = self.state.get("ai", {}).get("ranges")
+        enemy = self.state.get("enemy")
+        if self.state["status"] == "running":
+            self.range_rings(self.state["position"], player_ranges, PLAYER, "player")
+            if ai_ranges and enemy is not None:
+                self.range_rings(enemy, ai_ranges, RIVAL, "ai")
         for fixture in self.state.get("fixtures", ()):
             self.fixture(fixture)
         treasure = self.state["treasure"]
         carrier = treasure.get("owner")
-        if self.state.get("enemy") is not None:
-            self.token(self.state["enemy"], RIVAL, "AI", carrier == "ai", self.state.get("enemy_stun", 0))
-        self.token(self.state["position"], PLAYER, "你", carrier == "player", self.state["stun"])
+        if enemy is not None:
+            self.token(enemy, RIVAL, "AI", carrier == "ai", self.state.get("enemy_stun", 0),
+                       "ai_token", ai_ranges)
+        self.token(self.state["position"], PLAYER, "你", carrier == "player", self.state["stun"],
+                   "player_token", player_ranges)
         if treasure["kind"] == "ground":
             self.ground_treasure(treasure["position"])
         if self.state["status"] != "running":
@@ -156,8 +174,8 @@ class Board(tk.Canvas):
         overlaps = any(actor is not None and hypot(x-self.point(*actor)[0], y-self.point(*actor)[1]) < 17
                        for actor in actors)
         if overlaps:
-            self.create_oval(x-13, y-13, x+13, y+13, outline=RELIC, width=2, tags=("floor_treasure",))
-            self.create_line(x+9, y-9, x+20, y-20, fill=RELIC, width=2, tags=("floor_treasure",))
+            self.create_oval(x-3, y-3, x+3, y+3, fill=RELIC, outline=BACKGROUND, tags=("floor_treasure",))
+            self.create_line(x+3, y-3, x+20, y-20, fill=RELIC, width=2, tags=("floor_treasure",))
             self.diamond(x+24, y-24, 8, "floor_treasure")
         else:
             self.diamond(x, y, 9, "floor_treasure")
@@ -175,14 +193,26 @@ class Board(tk.Canvas):
                                   width=2, tags=("potion",))
             self.create_text(x, y, text="?", fill=TEXT, font=(FONT, 8, "bold"), tags=("potion",))
 
-    def token(self, xy, color, label, carried, stun=0):
+    def range_rings(self, xy, ranges, color, tag):
         x, y = self.point(*xy)
-        self.create_oval(x-10, y-10, x+10, y+10, fill=color, outline=BACKGROUND, width=2)
-        self.create_text(x, y, fill=BACKGROUND, text=label, font=(FONT, 8, "bold"))
+        attack = ranges["attack"]*self.scale
+        pickup = ranges["pickup"]*self.scale
+        pickup_width = 3 if attack == pickup else 1.5
+        self.create_oval(x-pickup, y-pickup, x+pickup, y+pickup, outline=PICKUP_RANGE, width=pickup_width,
+                         tags=(f"{tag}_pickup_range",))
+        self.create_oval(x-attack, y-attack, x+attack, y+attack, outline=color, dash=(4, 3), width=2,
+                         tags=(f"{tag}_attack_range",))
+
+    def token(self, xy, color, label, carried, stun, tag, ranges):
+        x, y = self.point(*xy)
+        size = min(5, max(1, ranges["pickup"]*self.scale-1.5)) if ranges else 4
+        label_x = x+max(8, ranges["attack"]*self.scale if ranges else 0)+4
+        self.create_oval(x-size, y-size, x+size, y+size, fill=color, outline="", tags=(tag,))
+        self.create_text(label_x, y, anchor="w", fill=color, text=label, font=(FONT, 9, "bold"))
         if carried:
-            self.diamond(x+9, y-10, 5)
+            self.diamond(label_x+3, y-13, 5)
         if stun:
-            self.create_text(x, y+20, fill=color, text=f"眩晕 {stun}", font=(FONT, 9, "bold"))
+            self.create_text(label_x, y+14, anchor="w", fill=color, text=f"眩晕 {stun}", font=(FONT, 9, "bold"))
 
     def result(self, x, y):
         if self.state["status"] == "draw":
@@ -196,15 +226,16 @@ class Board(tk.Canvas):
 
 
 class GameWindow:
-    def __init__(self, window, engine):
+    def __init__(self, window, engine, mode="player"):
         self.window = window
         self.engine = engine
         self.state = None
         self.busy = False
         self.running = True
         self.max_ticks = None
-        self.held_keys = set()
-        self.pending_keys = set()
+        self.mode = mode
+        self.held_keys = {}
+        self.pending_direction = None
         self.move_timer = None
         window.title("Relic Rush · 夺宝竞速")
         window.configure(bg=BACKGROUND)
@@ -216,6 +247,8 @@ class GameWindow:
                  font=(FONT, 20, "bold")).pack(side="left")
         self.tick = tk.Label(header, text="", bg=BACKGROUND, fg=MUTED, font=(FONT, 12))
         self.tick.pack(side="right")
+        self.mode_button = self.button(header, "双视角 V", self.toggle_mode)
+        self.mode_button.pack(side="right", padx=(0, 16), ipadx=8)
         main = tk.Frame(window, bg=BACKGROUND)
         main.pack(fill="both", expand=True, padx=15, pady=(8, 15))
         self.board = Board(main, self.go_to)
@@ -227,8 +260,9 @@ class GameWindow:
         self.title.pack(anchor="w")
         self.detail = self.label(sidebar, "", MUTED)
         self.detail.pack(anchor="w", pady=(4, 10))
-        self.label(sidebar, "方向键 / WASD，两键同时按可斜走", MUTED, 9).pack(anchor="w")
-        self.label(sidebar, "点击地图也可朝目标走一步", MUTED, 9).pack(anchor="w")
+        self.label(sidebar, "方向键 / WASD · 上下左右", MUTED, 9).pack(anchor="w")
+        self.label(sidebar, "点击地图或金标，朝目标走一步", MUTED, 9).pack(anchor="w")
+        self.label(sidebar, "虚线攻击 · 蓝线拾取（可重合）", MUTED, 9).pack(anchor="w")
         controls = tk.Frame(sidebar, bg=PANEL)
         controls.pack(fill="x", pady=(10, 9))
         self.take_button = self.button(controls, "拾取宝物 E", lambda: self.turn("take"))
@@ -243,7 +277,7 @@ class GameWindow:
         inventory = tk.Frame(sidebar, bg=PANEL)
         inventory.pack(fill="x", pady=(0, 8))
         self.potion_buttons = {}
-        for kind, name in (("slow", "1 减速"), ("reach", "2 射程")):
+        for kind, name in (("stun", "1 全图眩晕"), ("reach", "2 射程")):
             button = self.button(inventory, name, lambda kind=kind: self.use_potion(kind))
             button.pack(side="left", expand=True, fill="x", padx=2)
             self.potion_buttons[kind] = (button, name)
@@ -251,6 +285,8 @@ class GameWindow:
         self.new_button.pack(fill="x")
         self.engine_label = self.label(sidebar, "", MUTED, 10)
         self.engine_label.pack(anchor="w", pady=(12, 8))
+        self.ai_detail = self.label(sidebar, "", RIVAL, 9)
+        self.ai_detail.config(justify="left", wraplength=204)
         self.history = tk.Listbox(sidebar, bg=PANEL, fg=TEXT, borderwidth=0,
                                   highlightthickness=0, font=(FONT, 9), activestyle="none")
         self.history.pack(fill="both", expand=True)
@@ -288,6 +324,12 @@ class GameWindow:
         if self.state and self.state["status"] == "running" and not self.busy:
             self.send({"command": "turn", "action": action})
 
+    def toggle_mode(self):
+        if self.state is not None and not self.busy:
+            self.clear_keys()
+            mode = "player" if self.mode == "shared" else "shared"
+            self.send({"command": "view", "mode": mode})
+
     def go_to(self, goal):
         self.turn({"kind": "move", "x": goal[0], "y": goal[1]})
 
@@ -298,8 +340,8 @@ class GameWindow:
         key = event.keysym.lower()
         if key in MOVEMENT_KEYS:
             if key not in self.held_keys:
-                self.held_keys.add(key)
-                self.pending_keys.add(key)
+                self.held_keys[key] = MOVEMENT_KEYS[key]
+                self.pending_direction = MOVEMENT_KEYS[key]
                 if self.move_timer is None:
                     self.move_timer = self.window.after(55, self.repeat_move)
             return "break"
@@ -308,34 +350,34 @@ class GameWindow:
             self.turn(actions[key])
             return "break"
         if key in {"1", "2"}:
-            self.use_potion({"1": "slow", "2": "reach"}[key])
+            self.use_potion({"1": "stun", "2": "reach"}[key])
+            return "break"
+        if key == "v":
+            self.toggle_mode()
             return "break"
         return None
 
     def on_key_release(self, event):
-        self.held_keys.discard(event.keysym.lower())
+        self.held_keys.pop(event.keysym.lower(), None)
 
     def clear_keys(self, _event=None):
         self.held_keys.clear()
-        self.pending_keys.clear()
+        self.pending_direction = None
 
     def repeat_move(self):
         self.move_timer = None
         if not self.busy:
-            vectors = {MOVEMENT_KEYS[key] for key in self.held_keys | self.pending_keys}
-            self.pending_keys.clear()
-            x = sum(dx for dx, _ in vectors)
-            y = sum(dy for _, dy in vectors)
-            direction = ("n" if y < 0 else "s" if y > 0 else "") + ("w" if x < 0 else "e" if x > 0 else "")
+            direction = self.pending_direction or next(reversed(self.held_keys.values()), None)
+            self.pending_direction = None
             if direction:
                 self.turn({"kind": "direction", "direction": direction})
-        if self.running and (self.held_keys or self.pending_keys):
+        if self.running and (self.held_keys or self.pending_direction):
             self.move_timer = self.window.after(120, self.repeat_move)
 
     def send(self, request):
         self.busy = True
         self.sync_buttons()
-        self.engine.request(request)
+        self.engine.request({"mode": self.mode, **request})
 
     def poll(self):
         try:
@@ -363,15 +405,23 @@ class GameWindow:
             count = bag.count(kind)
             button.config(text=f"{name} ×{count}", state="normal" if active and count else "disabled")
         self.new_button.config(state="disabled" if self.busy else "normal")
+        self.mode_button.config(state="disabled" if self.busy or self.state is None else "normal",
+                                text="玩家视角 V" if self.mode == "shared" else "双视角 V")
 
     def refresh(self, state):
         self.state = state
+        self.mode = state.get("mode", self.mode)
         self.board.show(state)
         self.max_ticks = state.get("max_ticks", self.max_ticks)
         self.tick.config(text=f"Tick {state['tick']} / {self.max_ticks}")
+        ranges = state["ranges"]
+        self.attack_button.config(text=f"攻击 F · {ranges['attack']:g}")
+        self.take_button.config(text=f"拾取宝物 E · {ranges['pickup']:g}")
         treasure = state["treasure"]
         titles = {"ground": "发现宝物", "unknown": "寻找宝物"}
         title = titles.get(treasure["kind"], "你携带宝物" if treasure.get("owner") == "player" else "AI 携带宝物")
+        if treasure["kind"] == "ground" and state.get("treasure_source") == "ai":
+            title = "AI 已看见宝物"
         if state["status"] == "draw":
             title = "超时平局"
         elif state["status"] == "won":
@@ -379,13 +429,25 @@ class GameWindow:
         self.title.config(text=title)
         coordinates = "，".join(f"{coordinate:.1f}" for coordinate in state["position"])
         effects = []
-        for field, label in (("stun", "眩晕"), ("slow", "减速"), ("reach", "射程+")):
+        for field, label in (("stun", "眩晕"), ("reach", "射程提升")):
             if state.get(field):
                 effects.append(f"{label} {state[field]}")
-        status_text = "\n" + " · ".join(effects) if effects else ""
-        self.detail.config(text=f"{state['room']} · {coordinates}{status_text}", justify="left")
+        details = [f"{state['room']} · {coordinates}"]
+        if effects:
+            details.append(" · ".join(effects))
+        if state["status"] == "running" and (pickup := state.get("pickup")):
+            hint = {"ready": "按 E 拾取", "out_of_range": "点击金标靠近",
+                    "blocked": "拾取路径被挡住", "stunned": "眩晕中，暂时无法拾取"}[pickup["status"]]
+            details.extend((f"距宝物 {pickup['distance']:.2f} · 拾取范围 {pickup['radius']:g}", hint))
+        self.detail.config(text="\n".join(details), justify="left")
         engine = {"pddl": "Pyperplan", "local": "本地路径规划", "ready": "待规划"}.get(state["engine"], state["engine"])
         self.engine_label.config(text=f"AI · {engine}")
+        if self.mode == "shared":
+            self.ai_detail.config(text=ai_summary(state["ai"]))
+            if not self.ai_detail.winfo_manager():
+                self.ai_detail.pack(anchor="w", before=self.history, pady=(0, 8))
+        else:
+            self.ai_detail.pack_forget()
         for event in state["events"]:
             self.log(event_message(event))
 
@@ -393,6 +455,31 @@ class GameWindow:
         self.running = False
         self.engine.close()
         self.window.destroy()
+
+
+def ai_summary(ai):
+    trace = ai["trace"]
+    seen = "宝物未知" if ai["treasure"]["kind"] == "unknown" else "已知宝物状态"
+    lines = [f"AI 在 {ai['room']} · {seen}"]
+    if trace is None:
+        return "\n".join(lines + ["本局尚未行动"])
+    purpose = {"search": "搜索", "collect": "取宝", "pursue": "追击", "deliver": "回基地",
+               "stunned": "眩晕", "wait": "等待", "interact": "交互"}[trace["purpose"]]
+    lines.append(f"目标 {purpose} · {trace['goal']}")
+    action = trace["action"]
+    if action["kind"] == "move":
+        x, y = trace["to"]
+        move = "移动未完成" if trace["from"] == trace["to"] else f"移动到 {x:.0f}, {y:.0f}"
+        lines.append(f"本轮 {move}")
+    else:
+        name = {"take": "拾取宝物", "attack": "攻击", "take_item": "拾取药剂", "break": "拆挡板",
+                "wait": "等待", "use": "使用药剂"}.get(action["kind"], action["kind"])
+        lines.append(f"本轮 {name}")
+    if trace["route"]:
+        lines.append("路线 " + " → ".join(trace["route"]))
+    if trace["events"]:
+        lines.append(event_message(trace["events"][-1]))
+    return "\n".join(lines)
 
 
 def event_message(event):
@@ -413,12 +500,12 @@ def event_message(event):
     if kind == "broke":
         return "挡板已拆除"
     if kind in {"item_taken", "used"}:
-        potion = {"slow": "减速药剂", "reach": "射程药剂"}[event["potion"]]
-        return ("已拾取" if kind == "item_taken" else "已使用") + potion
+        potion = {"stun": "眩晕药剂", "reach": "射程药剂"}[event["potion"]]
+        return who + ("拾取了" if kind == "item_taken" else "使用了") + potion
     return {"wall": "路线受墙体阻挡", "collision": "移动发生冲突", "stunned": "眩晕中",
             "barrier": "挡板阻挡 · 可绕行或用 B 拆除", "no_item": "靠近药剂再拾取",
             "no_barrier": "靠近挡板再拆除", "bag_full": "药剂背包已满",
-            "no_potion": "没有这类药剂", "no_visible_target": "可见范围内没有减速目标",
+            "no_potion": "没有这类药剂",
             "no_relic": "附近没有可拾取的宝物", "no_target": "攻击范围内没有可命中的持宝者"}.get(
                 event.get("reason"), "动作无效")
 
@@ -439,6 +526,7 @@ def find_swipl(explicit):
 def main():
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("--swipl", help="Path to the SWI-Prolog executable")
+    args.add_argument("--shared", action="store_true", help="Start in the shared view")
     parsed = args.parse_args()
     window = tk.Tk()
     try:
@@ -448,7 +536,7 @@ def main():
         messagebox.showerror("Relic Rush", str(error), parent=window)
         window.destroy()
         return 1
-    GameWindow(window, engine)
+    GameWindow(window, engine, "shared" if parsed.shared else "player")
     window.mainloop()
     return 0
 

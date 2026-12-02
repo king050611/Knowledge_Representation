@@ -3,6 +3,7 @@
 :- use_module('../src/room_contents', [ground_relic/2, shuffle_contents/4]).
 :- use_module(library(pairs), [pairs_keys_values/3]).
 :- use_module(library(plunit)).
+:- use_module(library(random), [getrand/1, setrand/1]).
 :- use_module(library(ugraphs), [reachable/3, vertices_edges_to_ugraph/3]).
 
 :- begin_tests(world).
@@ -181,6 +182,30 @@ test(shuffle_preserves_room_object_state) :-
     assertion(memberchk(room1-TrapRoom, After)),
     assertion(memberchk(room3-ItemRoom, After)),
     findall(State, ground_relic(After, State), [ground(27, 71)]).
+
+test(potion_positions_vary_between_openings,
+     [setup((getrand(RandomState), set_random(seed(94825)))), cleanup(setrand(RandomState))]) :-
+    findall(Position,
+            ( between(1,4,_), initialize_world(s02), relic_rush_world:world_snapshot(State),
+              memberchk(fixture(item(room1),item(_),Position),State.fixtures) ), Positions),
+    sort(Positions, Unique), length(Unique, Count), assertion(Count > 1),
+    forall(member(position(X,Y), Positions),
+           ( assertion(between(8,92,X)), assertion(between(8,92,Y)),
+             assertion((X-64)^2+(Y-66)^2 >= 7^2) )).
+
+test(shuffle_repositions_existing_potions_and_leaves_occupied_rooms_alone) :-
+    Moving = contents(room1,item,[potion(50,50,stun),barricade(64,66,active),relic(45,55)]),
+    Consumed = contents(room3,item,[]),
+    Occupied = contents(room4,trap,[potion(60,70,trap)]),
+    Before = [room1-Moving,room3-Consumed,room4-Occupied],
+    shuffle_contents([room1,room3],Before,After,_),
+    assertion(memberchk(room1-Consumed,After)),
+    assertion(memberchk(room4-Occupied,After)),
+    memberchk(room3-contents(room1,item,[potion(X,Y,stun),barricade(64,66,active),relic(45,55)]),After),
+    assertion(between(8,92,X)), assertion(between(8,92,Y)),
+    assertion(position(X,Y) \== position(50,50)),
+    assertion((X-64)^2+(Y-66)^2 >= 7^2),
+    assertion((X-45)^2+(Y-55)^2 >= 3^2).
 
 test(shuffle_skips_empty_bases_and_each_occupied_room) :-
     initialize_world(s01),

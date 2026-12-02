@@ -11,7 +11,7 @@
           ]).
 
 :- use_module(world_map, [room/2, interior_point/3, base/3, in_base/3]).
-:- use_module(facilities, [initial_objects/3]).
+:- use_module(facilities, [initial_objects/3, relocate_potion/3]).
 :- use_module(library(apply), [exclude/3, maplist/3]).
 :- use_module(library(pairs), [pairs_keys_values/3]).
 :- use_module(library(random), [random_permutation/2]).
@@ -146,8 +146,9 @@ shuffled_cycle([A, B|Rooms], Moves) :-
     append(Rest, [First], Destinations),
     pairs_keys_values(Moves, [First|Rest], Destinations).
 
-destination_contents(Before, From-To, To-Contents) :-
-    memberchk(From-Contents, Before).
+destination_contents(Before, From-To, To-contents(Id, Type, Placed)) :-
+    memberchk(From-contents(Id, Type, Objects), Before),
+    relocate_potion(To, Objects, Placed).
 
 moved_contents(Moves, Room-_) :-
     memberchk(Room-_, Moves).

@@ -2,10 +2,13 @@
 
 :- use_module(game, [start_match/3, play_turn/4, map_view/1]).
 :- use_module(config, [game_parameter/2]).
+:- use_module(facilities, [attack_reach/2]).
+:- use_module(round_rules, [relic_pickup_status/6]).
 :- use_module(library(http/json)).
 :- use_module(library(readutil), [read_line_to_string/2]).
 
-% One local session over stdin/stdout. The UI only receives the player's view.
+% By default the local UI receives the player view. Shared mode combines the
+% two filtered views for playtesting; it does not enter the decision pipeline.
 serve :-
     set_stream(user_input, encoding(utf8)),
     set_stream(user_output, encoding(utf8)),
@@ -30,16 +33,27 @@ receive(Line, Backend, Session, Next, Response) :-
 
 command(Request, Backend, _, Session, Response) :-
     Request.command == new, !,
+    requested_mode(Request, Mode),
     ( get_dict(spawn, Request, Spawn) -> true ; Spawn = random ),
     start_match(Backend, Spawn, Session),
     map_view(Map), game_parameter(vision_radius, Radius), game_parameter(max_ticks, Max),
-    reply(Session, [], Reply), Response = Reply.put(_{map:Map, radius:Radius, max_ticks:Max}).
+    reply(Session, [], Mode, Reply), Response = Reply.put(_{map:Map, radius:Radius, max_ticks:Max}).
 command(Request, _, Session, Next, Response) :-
     Request.command == turn,
     is_dict(Session),
+    requested_mode(Request, Mode),
     intent(Request.action, Action),
     play_turn(Action, Session, Next, Events),
-    reply(Next, Events, Response).
+    reply(Next, Events, Mode, Response).
+command(Request, _, Session, Session, Response) :-
+    Request.command == view,
+    is_dict(Session),
+    requested_mode(Request, Mode),
+    reply(Session, [], Mode, Response).
+
+requested_mode(Request, Mode) :-
+    ( get_dict(mode, Request, Requested) -> memberchk(Requested, [player,shared]), Mode = Requested
+    ; Mode = player ).
 
 intent(Data, move(X, Y)) :- is_dict(Data), Data.kind == move, !, X = Data.x, Y = Data.y.
 intent(Data, direction(Direction)) :- is_dict(Data), Data.kind == direction, !,
@@ -47,19 +61,68 @@ intent(Data, direction(Direction)) :- is_dict(Data), Data.kind == direction, !,
 intent(Data, use(Potion)) :- is_dict(Data), Data.kind == use, !, Potion = Data.potion.
 intent(Action, Action) :- atom(Action).
 
-reply(Session, Events, Response) :-
+reply(Session, Events, Mode, Response) :-
     View = Session.view,
     status(View.status, Status, Winner),
     coordinates(View.position, Position), coordinates(View.enemy, Enemy),
     treasure(View.treasure, Treasure),
     dict_create(Types, rooms, View.types),
     maplist(fixture_json, View.fixtures, Fixtures),
-    View.gear = gear(Bag, Slow, Reach, _),
+    View.gear = gear(Bag, Reach, _),
+    action_ranges(View.gear, Ranges),
     maplist(event_json, Events, Messages),
-    Response = _{ok:true, tick:View.tick, status:Status, winner:Winner,
-                 position:Position, enemy:Enemy, room:View.room, stun:View.stun,
-                 enemy_stun:View.enemy_stun, treasure:Treasure, types:Types, fixtures:Fixtures,
-                 inventory:Bag, slow:Slow, reach:Reach, engine:Session.engine, events:Messages}.
+    Base = _{ok:true, tick:View.tick, status:Status, winner:Winner, mode:Mode,
+             position:Position, enemy:Enemy, room:View.room, stun:View.stun,
+             enemy_stun:View.enemy_stun, treasure:Treasure, types:Types, fixtures:Fixtures,
+             inventory:Bag, reach:Reach, ranges:Ranges, engine:Session.engine, events:Messages},
+    visible_packet(Mode, Session, Base, Visible),
+    pickup_details(View, Visible, Response).
+
+action_ranges(Gear, _{attack:Attack, pickup:Pickup}) :-
+    attack_reach(Gear, Attack), game_parameter(pickup_radius, Pickup).
+
+pickup_details(View, Packet, Response) :-
+    Treasure = Packet.treasure,
+    ( Treasure.kind == ground ->
+        Treasure.position = [X,Y],
+        relic_pickup_status(View.position, View.stun, position(X,Y), Distance, Radius, Status),
+        Response = Packet.put(pickup, _{distance:Distance, radius:Radius, status:Status})
+    ; Response = Packet ).
+
+visible_packet(player, _, Base, Base).
+visible_packet(shared, Session, Base, Response) :-
+    Player = Session.view, AI = Session.ai_view,
+    coordinates(AI.position, Position),
+    dict_create(AiTypes, rooms, AI.types),
+    put_dict(Base.types, AiTypes, Types),
+    append(Player.fixtures, AI.fixtures, Combined), sort(Combined, Unique),
+    maplist(fixture_json, Unique, Fixtures),
+    ( Player.treasure == unknown -> treasure(AI.treasure, Treasure) ; Treasure = Base.treasure ),
+    treasure(AI.treasure, AiTreasure),
+    treasure_source(Player.treasure, AI.treasure, Source),
+    trace_json(Session.ai_trace, Trace),
+    action_ranges(AI.gear, Ranges),
+    Details = _{room:AI.room, treasure:AiTreasure, trace:Trace, ranges:Ranges},
+    Response = Base.put(_{enemy:Position, enemy_stun:AI.stun, types:Types,
+                          fixtures:Fixtures, treasure:Treasure, treasure_source:Source,
+                          ai:Details}).
+
+treasure_source(unknown, unknown, none) :- !.
+treasure_source(unknown, _, ai) :- !.
+treasure_source(_, unknown, player) :- !.
+treasure_source(_, _, both).
+
+trace_json(none, null) :- !.
+trace_json(Trace, Details) :-
+    action_json(Trace.action, Action),
+    coordinates(Trace.from, From), coordinates(Trace.to, To),
+    maplist(event_json, Trace.events, Outcome),
+    Details = _{purpose:Trace.purpose, goal:Trace.room, route:Trace.route,
+                action:Action, from:From, to:To, events:Outcome}.
+
+action_json(move(At), _{kind:move, target:Target}) :- !, coordinates(At, Target).
+action_json(use(Potion), _{kind:use, potion:Potion}) :- !.
+action_json(Action, _{kind:Action}).
 
 status(running, running, null).
 status(draw, draw, null).

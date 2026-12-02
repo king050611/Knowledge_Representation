@@ -3,7 +3,7 @@
 :- use_module(world, [initialize_world/0, initialize_world/1, world_snapshot/1, apply_round/3]).
 :- use_module(world_map, [room/2, passage/3, base/3]).
 :- use_module(knowledge_base, [observe/5, public_events/2]).
-:- use_module(adversary, [new_adversary/1, refresh_adversary/2, adversary_action/6]).
+:- use_module(adversary, [new_adversary/1, refresh_adversary/2, adversary_action/7]).
 :- use_module(player, [player_action/3, text_command/2]).
 :- use_module(library(readutil), [read_line_to_string/2]).
 
@@ -16,9 +16,9 @@ prepare_match(Backend, Spawn, Session) :-
     new_adversary(Bot),
     world_snapshot(State),
     observe(player, State, [], PlayerMemory, View),
-    observe(ai, State, [], AiMemory, _),
+    observe(ai, State, [], AiMemory, AiView),
     Session = session{backend:Backend, bot:Bot, player:PlayerMemory, ai:AiMemory,
-                      engine:ready, view:View}.
+                      engine:ready, view:View, ai_view:AiView, ai_trace:none}.
 
 play_turn(Command, Session, Next, Events) :-
     once(step_match(Command, Session, Next, Events)).
@@ -31,7 +31,7 @@ step_match(Command, Session, Next, Events) :-
     ),
     world_snapshot(Before),
     observe(ai, Before, Session.ai, _, AiView),
-    adversary_action(AiView, Session.backend, Session.bot, Bot0, AiAction, PlannedWith),
+    adversary_action(AiView, Session.backend, Session.bot, Bot0, AiAction, PlannedWith, Intent),
     ( PlannedWith == ready -> Engine = Session.engine ; Engine = PlannedWith ),
     apply_round(PlayerAction, AiAction, AllEvents),
     public_events(AllEvents, Public),
@@ -42,8 +42,15 @@ step_match(Command, Session, Next, Events) :-
     ),
     world_snapshot(After),
     observe(player, After, PreviousPlayer, PlayerMemory, View),
-    observe(ai, After, PreviousAi, AiMemory, _),
-    Next = Session.put(_{bot:Bot, player:PlayerMemory, ai:AiMemory, engine:Engine, view:View}).
+    observe(ai, After, PreviousAi, AiMemory, AiAfter),
+    include(ai_event(AiAction), AllEvents, AiEvents),
+    Trace = Intent.put(_{action:AiAction, from:AiView.position, to:AiAfter.position,
+                          events:AiEvents}),
+    Next = Session.put(_{bot:Bot, player:PlayerMemory, ai:AiMemory, engine:Engine,
+                          view:View, ai_view:AiAfter, ai_trace:Trace}).
+
+ai_event(attack, dropped(player)) :- !.
+ai_event(_, Event) :- compound(Event), arg(1, Event, ai).
 
 map_view(Map) :-
     findall(_{id:Room, bounds:[L,T,R,B], base:Base},
@@ -64,7 +71,7 @@ start :-
     play_console(Session).
 
 commands :-
-    writeln('n/s/e/w/ne/nw/se/sw | move X Y | take | attack | take_item | use slow/reach | break | wait | look | help | quit').
+    writeln('n/s/e/w | move X Y | take | attack | take_item | use stun/reach | break | wait | look | help | quit').
 
 show(View) :-
     format('Tick ~w  ~w  ~w  treasure=~w  enemy=~w  status=~w~n',
