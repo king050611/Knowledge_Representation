@@ -1,8 +1,9 @@
 :- module(relic_rush_knowledge, [observe/5, public_events/2, invalidate_memory/2, forget_portals/2]).
 
 :- use_module(config, [game_parameter/2]).
-:- use_module(world_map, [room_at/3, within_sight/3]).
+:- use_module(world_map, [room_at/3, within_sight/3, npc/3]).
 :- use_module(facilities, [gear_details/5]).
+:- use_module(npc_trade, [trade_view/3]).
 
 observe(Actor, State, Previous, Memory, View) :-
     memberchk(Actor-actor(Position, Stun), State.actors),
@@ -31,10 +32,14 @@ observe(Actor, State, Previous, Memory, View) :-
     maplist(observed_identity, Observed, Interactions),
     foldl(remember_portal, Fixtures, OldPortals, Portals),
     Memory = memory(Types,Portals,Stale),
+    trade_view(Actor, State, Trade),
+    findall(service(Service,ServiceRoom,At),
+            ( npc(Service,ServiceRoom,At),
+              ( memberchk(ServiceRoom-_,Types) ; memberchk(ServiceRoom,Stale) ) ), Services),
     View = view{actor:Actor, position:Position, stun:Stun, room:Room, enemy:Enemy,
                 enemy_stun:EnemyStun, treasure:Treasure, types:Types, fixtures:Fixtures,
                 portals:Portals, stale:Stale, interactions:Interactions,
-                gear:Gear, tick:State.tick, status:State.status}.
+                gear:Gear, tick:State.tick, status:State.status, trade:Trade, services:Services}.
 
 observed_identity(Id-fixture(_,Kind,At), fixture(Id,Kind,At)).
 
@@ -51,6 +56,8 @@ visible_fixture(Room, From, Radius, _, fixture(_,chest(State,_),At), fixture(unk
     visible_from(Room, From, At, Radius).
 visible_fixture(Room, From, Radius, _, fixture(Id,portal(Pair,State),At),
                 fixture(Id,portal(Pair,State),At)) :-
+    visible_from(Room, From, At, Radius).
+visible_fixture(Room, From, Radius, _, fixture(Id,coin,At), fixture(Id,coin,At)) :-
     visible_from(Room, From, At, Radius).
 
 previous_memory(memory(Types,Portals,Stale), Types, Portals, Stale) :- !.
@@ -93,4 +100,4 @@ public_event(Event, Event).
 private_event(used(ai, Potion)) :- memberchk(Potion, [reach,shield,detection]).
 private_event(Event) :-
     compound(Event), compound_name_arguments(Event, Name, [ai|_]),
-    memberchk(Name, [rejected,item_taken,trapped,breaking,broke,inspected,guarded,opened,teleported]).
+    memberchk(Name, [rejected,item_taken,trapped,breaking,broke,inspected,guarded,opened,teleported,coin_taken,bought,intel_bought]).

@@ -42,7 +42,9 @@ command(Request, Backend, _, Session, Response) :-
     Request.command == new, !,
     requested_mode(Request, Mode),
     opening_request(Request, Spawn),
-    start_match(Backend, Spawn, Session),
+    ( get_dict(profile, Request, Profile) -> memberchk(Profile, [classic,dungeon]) ; Profile = dungeon ),
+    Opening =.. [Profile,Spawn],
+    start_match(Backend, Opening, Session),
     map_view(Map), game_parameter(vision_radius, Radius), game_parameter(max_ticks, Max),
     reply(Session, [], Mode, Reply), Response = Reply.put(_{map:Map, radius:Radius, max_ticks:Max}).
 command(Request, _, Session, Next, Response) :-
@@ -71,6 +73,7 @@ intent(Data, move(X, Y)) :- is_dict(Data), Data.kind == move, !, X = Data.x, Y =
 intent(Data, direction(Direction)) :- is_dict(Data), Data.kind == direction, !,
     Direction = Data.direction.
 intent(Data, use(Potion)) :- is_dict(Data), Data.kind == use, !, Potion = Data.potion.
+intent(Data, buy(Product)) :- is_dict(Data), Data.kind == buy, !, Product = Data.product.
 intent(Action, Action) :- atom(Action).
 
 reply(Session, Events, Mode, Response) :-
@@ -87,12 +90,13 @@ reply(Session, Events, Mode, Response) :-
     ( NextRefresh < Max, View.status == running -> Refresh = NextRefresh ; Refresh = null ),
     action_ranges(View.gear, Ranges),
     findall(Action, visible_action(View, Guard, Action), Available),
+    trade_packet(View, Trade),
     maplist(event_json, Events, Messages),
     Base = _{ok:true, tick:View.tick, status:Status, winner:Winner, mode:Mode,
              position:Position, enemy:Enemy, room:View.room, stun:View.stun,
              enemy_stun:View.enemy_stun, treasure:Treasure, types:Types,
              inventory:Bag, reach:Reach, guard:Guard, shield:Shield, next_refresh:Refresh,
-             available:Available, stale:View.stale,
+             available:Available, stale:View.stale, trade:Trade,
              ranges:Ranges, engine:Session.engine, events:Messages},
     visible_packet(Mode, Session, Base, Visible),
     pickup_details(View, Visible, Response).
@@ -105,6 +109,9 @@ visible_action(View, Guard, Action) :-
     available_action(View, Guard, Action).
 
 available_action(_, 0, guard).
+available_action(View, _, take_coin) :-
+    game_parameter(pickup_radius, Range),
+    once((member(fixture(_,coin,At),View.fixtures), within_sight(View.position,At,Range))).
 available_action(View, _, Action) :-
     member(Action-Kind, [inspect-item(unknown),open_chest-chest(closed),teleport-portal(_,active)]),
     game_parameter(interaction_radius, Range),
@@ -151,6 +158,11 @@ treasure_source(_, _, both).
 
 trace_json(none, null) :- !.
 trace_json(Trace, Details) :-
+    get_dict(private_intel, Trace, true), !,
+    coordinates(Trace.from,From), coordinates(Trace.to,To),
+    Details = _{purpose:private, reason:private, goal:null, route:[], replanned:false,
+                action:_{kind:private}, from:From, to:To, events:[]}.
+trace_json(Trace, Details) :-
     action_json(Trace.action, Action),
     coordinates(Trace.from, From), coordinates(Trace.to, To),
     maplist(event_json, Trace.events, Outcome),
@@ -160,6 +172,7 @@ trace_json(Trace, Details) :-
 
 action_json(move(At), _{kind:move, target:Target}) :- !, coordinates(At, Target).
 action_json(use(Potion), _{kind:use, potion:Potion}) :- !.
+action_json(buy(Product), _{kind:buy, product:Product}) :- !.
 action_json(Action, _{kind:Action}).
 
 status(running, running, null).
@@ -181,6 +194,7 @@ fixture_fields(item(Type), _{kind:potion, potion:Type}) :- !.
 fixture_fields(barrier(active), _{kind:barrier, radius:Radius}) :- !, game_parameter(barricade_radius, Radius).
 fixture_fields(chest(State), _{kind:chest, state:State}) :- !.
 fixture_fields(portal(_,State), _{kind:portal, state:State}) :- !.
+fixture_fields(coin, _{kind:coin}) :- !.
 fixture_fields(_, _{kind:unknown}).
 
 event_json(Event, Message) :-
@@ -192,9 +206,22 @@ known_event_json(Event, _{kind:Kind, actor:Actor}) :-
     memberchk(Kind, [guarded,opened,teleported,dropped,picked,won,trapped,breaking,broke]).
 known_event_json(defended(Actor,Defense), _{kind:defended, actor:Actor, defense:Defense}).
 known_event_json(rejected(Actor, Reason), _{kind:rejected, actor:Actor, reason:Reason}).
+known_event_json(coin_taken(Actor,Amount), _{kind:coin_taken, actor:Actor, amount:Amount}).
+known_event_json(bought(Actor,Product), _{kind:bought, actor:Actor, product:Product}).
+known_event_json(intel_bought(Actor), _{kind:intel_bought, actor:Actor}).
 known_event_json(Event, _{kind:Kind, actor:Actor, potion:Potion}) :-
     compound(Event), compound_name_arguments(Event, Kind, [Actor,Potion]),
     memberchk(Kind, [inspected,item_taken,used]).
+
+trade_packet(View, Packet) :-
+    Trade = View.trade,
+    findall(_{kind:Kind,room:Room,position:Position},
+            ( member(service(Kind,Room,At),View.services), coordinates(At,Position) ), NPCs),
+    ( Trade.intel = intel(Room,At,Remaining) ->
+        coordinates(At, Position), Intel = _{room:Room,position:Position,remaining:Remaining}
+    ; Intel = null ),
+    game_parameter(price(intel), Price),
+    Packet = Trade.put(_{npcs:NPCs,intel:Intel,intel_price:Price}).
 
 exception_reply(Error, Session, Session, _{ok:false, error:Message}) :-
     message_to_string(Error, Message).

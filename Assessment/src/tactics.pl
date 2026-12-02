@@ -34,6 +34,9 @@ tactic(View, Target, deliver, use(shield), escape, prepare_to_escape, 1, 1, 0) :
     distance(View.position,Target,Gap), Gap > 9, \+ threatened(View).
 tactic(View, Target, _, Action, portal, Reason, Saved, Cost, 0) :-
     useful_portal(View, Target, Action, Reason, Saved, Cost).
+tactic(View, _, search, Action, supply, Reason, Benefit, Cost, 0) :-
+    intel_budget(View, Trade),
+    intel_action(View, Trade, Action, Reason, Benefit, Cost).
 tactic(View, _, search, Action, supply, Reason, Benefit, Cost, Risk) :-
     game_parameter(supply_deadline, Deadline), View.tick < Deadline,
     View.gear = gear(Bag,_,_), length(Bag, Size),
@@ -72,6 +75,31 @@ supply_action(View, _, move(At), approach_supply, 0, Cost) :-
     member(fixture(_,Kind,At), View.fixtures),
     ( Kind == chest(closed) ; Kind = item(Type), memberchk(Type,[stun,reach,shield,detection]) ),
     local_approach(View, At, Cost).
+supply_action(View, Bag, buy(Product), merchant_purchase, 2, 1) :-
+    get_dict(trade, View, Trade), memberchk(merchant,Trade.ready),
+    member(Offer,Trade.offers), Offer.stock > 0, Offer.price =< Trade.gold,
+    Product = Offer.product, \+ memberchk(Product,Bag),
+    ( Product == detection ->
+        member(fixture(_,item(unknown),_),View.fixtures)
+    ; true ).
+supply_action(View, _, move(At), approach_merchant, 1, Cost) :-
+    get_dict(trade, View, Trade), Trade.gold >= 2,
+    member(service(merchant,_,At),View.services),
+    local_approach(View, At, Cost).
+supply_action(View, _, take_coin, collect_coin, 1, 1) :-
+    get_dict(trade, View, Trade), Trade.gold < 3,
+    game_parameter(pickup_radius, Radius),
+    closest_fixture(View.position, Radius, View.fixtures, coin, _).
+intel_action(_, Trade, buy(intel), buy_intel, 5, 1) :-
+    memberchk(thief, Trade.ready).
+intel_action(View, _, move(At), approach_thief, 3, Cost) :-
+    member(service(thief,_,At),View.services),
+    local_approach(View, At, Cost).
+
+intel_budget(View, Trade) :-
+    View.treasure == unknown, View.tick < 205,
+    get_dict(trade, View, Trade), Trade.intel == none,
+    game_parameter(price(intel), Price), Trade.gold >= Price.
 
 local_approach(View, position(X,Y), Cost) :-
     once(room_at(X,Y,View.room)),

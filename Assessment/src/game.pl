@@ -1,12 +1,13 @@
 :- module(relic_rush_game, [start/0, start_match/3, play_turn/4, map_view/1]).
 
-:- use_module(world, [initialize_world/0, initialize_world/1, world_snapshot/1, apply_round/3]).
-:- use_module(world_map, [room/2, passage/3, base/3]).
+:- use_module(world, [initialize_world/0, initialize_world/1, world_snapshot/1, apply_round/3, relic_spawn/4]).
+:- use_module(world_map, [room/2, passage/3, base/3, map_profile/1]).
 :- use_module(knowledge_base, [observe/5, public_events/2, invalidate_memory/2, forget_portals/2]).
 :- use_module(adversary, [new_adversary/1, refresh_adversary/2, adversary_feedback/3,
                          adversary_action/7]).
 :- use_module(player, [player_action/3, text_command/2]).
 :- use_module(facilities, [gear_details/5]).
+:- use_module(config, [game_parameter/2]).
 :- use_module(library(readutil), [read_line_to_string/2]).
 
 % Session-local controller data. Only the world module writes match state.
@@ -55,8 +56,9 @@ step_match(Command, Session, Next, Events) :-
     observe(ai, After, PreviousAi, AiMemory, AiAfter),
     next_mission(Session.mission, Intent, AllEvents, AiView, AiAfter, Mission),
     include(ai_event(AiAction), AllEvents, AiEvents),
+    private_ai_turn(AiView, AiAction, Private),
     Trace = Intent.put(_{action:AiAction, from:AiView.position, to:AiAfter.position,
-                          events:AiEvents}),
+                          events:AiEvents, private_intel:Private}),
     Next = Session.put(_{bot:Bot, player:PlayerMemory, ai:AiMemory, engine:Engine,
                           view:View, ai_view:AiAfter, ai_trace:Trace, mission:Mission}).
 
@@ -72,28 +74,36 @@ next_mission(Previous, Intent, _, _, _, Mission) :-
 
 ai_event(attack, dropped(player)) :- !.
 ai_event(attack, defended(player,_)) :- !.
+ai_event(_, intel_bought(ai)) :- !, fail.
 ai_event(_, Event) :- compound(Event), arg(1, Event, ai).
+
+private_ai_turn(_, buy(intel), true) :- !.
+private_ai_turn(View, _, Flag) :-
+    ( View.treasure == unknown, View.trade.intel \== none -> Flag = true ; Flag = false ).
 
 map_view(Map) :-
     findall(_{id:Room, bounds:[L,T,R,B], base:Base},
             ( room(Room, bounds(L,T,R,B)),
               ( base(Actor, Room, _) -> Base = Actor ; Base = none )
             ), Rooms),
-    findall(_{axis:Axis, fixed:Fixed, low:Low, high:High},
+    findall(_{rooms:[A,B], axis:Axis, fixed:Fixed, low:Low, high:High},
             ( passage(A, B, doorway(Axis, Fixed, Low, High)), A @< B ), Doors),
-    Map = map{rooms:Rooms, doors:Doors}.
+    findall(Room, relic_spawn(_,Room,_,_), Candidates), list_to_set(Candidates, OpeningRooms),
+    map_profile(Profile), length(Rooms, Count),
+    Map = map{rooms:Rooms, doors:Doors, profile:Profile, room_count:Count, opening_rooms:OpeningRooms}.
 
 start :-
     ( absolute_file_name(path(pyperplan), Exe, [access(execute), file_errors(fail)]) ->
         Backend = command(Exe, [])
     ; Backend = none ),
-    start_match(Backend, random, Session),
+    start_match(Backend, dungeon(random), Session),
     commands,
     show(Session.view),
     play_console(Session).
 
 commands :-
-    writeln('n/s/e/w | move X Y | take | attack | take_item | use stun/reach/shield/detection | break | guard | inspect | open_chest | teleport | wait | look | help | quit').
+    writeln('n/s/e/w | move X Y | take | attack | take_item | use stun/reach/shield/detection | break | guard | inspect | open_chest | teleport | wait | look | help | quit'),
+    writeln('take_coin | gold | shop | buy reach/detection/shield/stun/intel').
 
 show(View) :-
     View.gear = gear(Bag,Reach,_),
@@ -102,6 +112,17 @@ show(View) :-
            [View.tick, View.room, View.position, View.treasure, View.enemy, View.status]),
     format('inventory=~w  stun=~w  reach=~w  guard=~w  shield=~w~n',
            [Bag, View.stun, Reach, Guard, Shield]).
+
+show_services(View) :-
+    format('gold=~w  nearby=~w~n', [View.trade.gold,View.trade.services]),
+    forall(member(Offer,View.trade.offers),
+           format('~w  price=~w  stock=~w~n', [Offer.product,Offer.price,Offer.stock])),
+    ( memberchk(thief,View.trade.services) ->
+        game_parameter(price(intel),Price), format('intel  price=~w~n',[Price])
+    ; true ),
+    ( View.trade.intel = intel(Room,At,Remaining) ->
+        format('private intel: ~w ~w  remaining=~w~n',[Room,At,Remaining])
+    ; true ).
 
 play_console(Session) :-
     ( Session.view.status \== running -> true
@@ -116,6 +137,8 @@ play_console(Session) :-
 console_command(quit, _) :- !.
 console_command(help, Session) :- !, commands, play_console(Session).
 console_command(look, Session) :- !, show(Session.view), play_console(Session).
+console_command(gold, Session) :- !, format('gold=~w~n',[Session.view.trade.gold]), play_console(Session).
+console_command(shop, Session) :- !, show_services(Session.view), play_console(Session).
 console_command(Command, Session) :-
     play_turn(Command, Session, Next, Events),
     forall(member(Event, Events), writeln(Event)),

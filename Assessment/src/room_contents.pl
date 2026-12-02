@@ -11,7 +11,7 @@
             shuffle_contents/4
           ]).
 
-:- use_module(world_map, [room/2, interior_point/3, base/3, in_base/3]).
+:- use_module(world_map, [room/2, interior_point/3, protected_room/1]).
 :- use_module(facilities, [initial_objects/3, relocate_potion/3]).
 :- use_module(library(apply), [exclude/3, maplist/3]).
 :- use_module(library(pairs), [pairs_keys_values/3]).
@@ -25,6 +25,12 @@ initial_room_type(room5, normal).
 initial_room_type(room6, trap).
 initial_room_type(room7, normal).
 initial_room_type(room8, item).
+initial_room_type(Room, Type) :-
+    room(Room, _),
+    \+ memberchk(Room,[room1,room2,room3,room4,room5,room6,room7,room8]),
+    ( memberchk(Room,[lookout,north_west,south_east,vault]) -> Type = item
+    ; memberchk(Room,[north_east,south_west,cellar]) -> Type = trap
+    ; Type = normal ).
 
 spawn_point(s01, room5, 50, 30).
 spawn_point(s02, room5, 50, 50).
@@ -32,6 +38,10 @@ spawn_point(s03, room5, 50, 70).
 spawn_point(s04, room4, 50, 30).
 spawn_point(s05, room4, 50, 50).
 spawn_point(s06, room4, 50, 70).
+spawn_point(nw, north_archive, 92, 50).
+spawn_point(ne, north_gallery, 8, 50).
+spawn_point(sw, south_archive, 92, 50).
+spawn_point(se, south_gallery, 8, 50).
 
 relic_spawn(Id, Room, X, Y) :-
     spawn_point(Id, Room, OffsetX, OffsetY),
@@ -39,8 +49,7 @@ relic_spawn(Id, Room, X, Y) :-
     X is Left+OffsetX,
     Y is Top+OffsetY,
     interior_point(X, Y, Room),
-    \+ in_base(_, X, Y),
-    \+ base(_, _, position(X, Y)).
+    \+ protected_room(Room).
 
 initial_room_contents(Mode, Position, Contents) :-
     Position = position(X,Y), once(interior_point(X,Y,RelicRoom)),
@@ -55,10 +64,10 @@ initial_template(Room, Room-contents(Room, Type, Objects)) :-
     initial_objects(Room, Type, Objects).
 
 opening_layout(Mode, RelicRoom, Templates, Layout) :-
-    once((member(Source-contents(Id,normal,Objects), Templates), \+ base(_,Source,_))),
+    once((member(Source-contents(Id,normal,Objects), Templates), \+ protected_room(Source))),
     ( Mode == random ->
-        findall(Room, (member(Room-_,Templates), \+ base(_,Room,_), Room \== RelicRoom), Slots),
-        findall(Content, (member(Room-Content,Templates), \+ base(_,Room,_), Room \== Source), Other),
+        findall(Room, (member(Room-_,Templates), \+ protected_room(Room), Room \== RelicRoom), Slots),
+        findall(Content, (member(Room-Content,Templates), \+ protected_room(Room), Room \== Source), Other),
         random_permutation(Other, Shuffled),
         pairs_keys_values(Assignments, Slots, Shuffled),
         All = [RelicRoom-contents(Id,normal,Objects)|Assignments]
@@ -136,6 +145,7 @@ update_room_objects(Consumed, Broken, Opened, Room-contents(Id,Type,Before), Roo
 
 consumed_object(Consumed, Id, potion(_,_,_)) :- memberchk(item(Id), Consumed).
 consumed_object(Consumed, _, object(Id,item(_),_,_)) :- memberchk(Id, Consumed).
+consumed_object(Consumed, _, object(Id,coin,_,_)) :- memberchk(Id, Consumed).
 
 break_object(Broken, Id, barricade(X,Y,active), barricade(X,Y,destroyed)) :-
     memberchk(barrier(Id), Broken), !.

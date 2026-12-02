@@ -31,6 +31,15 @@ game_parameter(portal_carry, true).
 game_parameter(event_check_interval, 15).
 game_parameter(event_probability, 0.40).
 game_parameter(event_object_limit, 8).
+game_parameter(initial_gold, 3).
+game_parameter(coin_reward, 1).
+game_parameter(trade_range, 6).
+game_parameter(price(reach), 1).
+game_parameter(price(detection), 1).
+game_parameter(price(shield), 2).
+game_parameter(price(stun), 2).
+game_parameter(price(intel), 2).
+game_parameter(intel_lock_ticks, 60).
 game_parameter(tactic_score(escape), 12).
 game_parameter(tactic_score(portal), 6).
 game_parameter(tactic_score(supply), 10).

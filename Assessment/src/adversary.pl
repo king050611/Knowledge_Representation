@@ -64,7 +64,8 @@ adversary_action(View, Backend, Bot0, Bot, Action, Engine, Intent) :-
 select_strategy(View, Backend, Target, Kind, Cached, Failure, Plan, Engine, Action, Intent) :-
     ( Kind == deliver, delivery_step(View, Target, Action) ->
         Plan = Cached, plan_engine(Cached, Engine),
-        Intent = intent{purpose:deliver, room:room7, route:[], reason:immediate_delivery, replanned:false}
+        base(ai, Home, _),
+        Intent = intent{purpose:deliver, room:Home, route:[], reason:immediate_delivery, replanned:false}
     ; choose_tactic(View, Target, Kind, Action, Purpose, Reason, Mission),
       \+ repeated_failure(Failure, Action, View.room) ->
         Plan = Cached, plan_engine(Cached, Engine),
@@ -97,7 +98,7 @@ delivery_step(View, Target, move(To)) :-
     cardinal_target(View.position, Target, Axis),
     distance(View.position, Axis, Distance), Fraction is min(1, Speed/Distance),
     on_segment(View.position, Axis, Fraction, To),
-    To = position(X,Y), once(room_at(X,Y,room7)), View.room \== room7,
+    base(ai, Home, _), To = position(X,Y), once(room_at(X,Y,Home)), View.room \== Home,
     clear_segment(View.position, To), barrier_clear(View.fixtures, View.position, To).
 
 remember_room(View, Before, Seen) :-
@@ -141,6 +142,10 @@ destination(View, _, Target, deliver) :-
     base(ai, _, Target).
 destination(View, _, Target, collect) :-
     View.treasure = ground(Ground, _), !,
+    approach_relic(View, Ground, Target).
+destination(View, _, Target, collect) :-
+    View.treasure == unknown, get_dict(trade, View, Trade),
+    Trade.intel = intel(_,Ground,_), !,
     approach_relic(View, Ground, Target).
 destination(View, Seen, Target, search) :-
     search_rooms(View.tick, Rooms),

@@ -23,6 +23,13 @@ template_features(room8, [barricade(64,66,active)]) :- !.
 template_features(room3, [object(portal(a),portal(main,active),26,70)]) :- !.
 template_features(room6, [object(portal(b),portal(main,active),74,70)]) :- !.
 template_features(room4, [object(chest(room4),chest(closed,shield),74,74)]) :- !.
+template_features(north_west, [barricade(64,66,active)]) :- !.
+template_features(south_east, [barricade(64,66,active)]) :- !.
+template_features(north_east, [object(portal(a),portal(main,active),26,70),object(coin(north_east),coin,21,28)]) :- !.
+template_features(south_west, [object(portal(b),portal(main,active),74,70)]) :- !.
+template_features(vault, [object(chest(vault),chest(closed,shield),74,74),object(coin(vault),coin,21,28)]) :- !.
+template_features(cellar, [object(coin(cellar),coin,21,28)]) :- !.
+template_features(lookout, [object(coin(lookout),coin,21,28)]) :- !.
 template_features(_, []).
 
 relocate_potion(Room, Objects, Placed) :-
@@ -143,6 +150,7 @@ clear_drop(Position, Fixtures) :-
 exclusion_radius(item(_), Margin, Margin).
 exclusion_radius(chest(_,_), Margin, Margin).
 exclusion_radius(portal(_,_), Margin, Margin).
+exclusion_radius(coin, Margin, Margin).
 exclusion_radius(barrier(active), Margin, Radius) :-
     game_parameter(barricade_radius, Size), Radius is Margin+Size.
 

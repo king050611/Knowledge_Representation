@@ -14,32 +14,83 @@
             segment_distance/4,
             within_sight/3,
             base/3,
-            in_base/3
+            in_base/3, map_profile/1, select_map/1, protected_room/1, npc/3
           ]).
 
 :- use_module(config, [game_parameter/2]).
 
 % room_layout(Room, Column, Row). Rows increase downwards.
-room_layout(room1, 0, 0).
-room_layout(room2, 0, 1).
-room_layout(room3, 0, 2).
-room_layout(room4, 1, 0).
-room_layout(room5, 1, 2).
-room_layout(room6, 2, 2).
-room_layout(room7, 2, 1).
-room_layout(room8, 2, 0).
+:- dynamic active_map/1.
+:- discontiguous layout/4, home/3.
+active_map(classic).
 
-connection(room1, room2).
-connection(room2, room3).
-connection(room3, room5).
-connection(room5, room6).
-connection(room6, room7).
-connection(room7, room8).
-connection(room8, room4).
-connection(room4, room1).
+map_profile(Profile) :- active_map(Profile).
+select_map(Profile) :-
+    memberchk(Profile, [classic,dungeon]),
+    retractall(active_map(_)), assertz(active_map(Profile)).
 
-home_room(player, room2).
-home_room(ai, room7).
+room_layout(Room, X, Y) :- active_map(Profile), layout(Profile, Room, X, Y).
+
+connection(A, B) :-
+    active_map(Profile),
+    ( Profile == classic -> classic_connection(A, B)
+    ; layout(Profile,A,X,Y), layout(Profile,B,NX,NY),
+      A @< B, 1 =:= abs(X-NX)+abs(Y-NY),
+      \+ ( A == dungeon_ai, B == vault ) ).
+
+protected_room(Room) :- base(_, Room, _).
+protected_room(Room) :- npc(_, Room, _).
+
+npc(Kind, Room, Position) :-
+    active_map(dungeon), npc_room(Kind, Room), room_center(Room, Position).
+
+npc_room(merchant, market).
+npc_room(thief, den).
+
+layout(classic, room1, 0, 0).
+layout(classic, room2, 0, 1).
+layout(classic, room3, 0, 2).
+layout(classic, room4, 1, 0).
+layout(classic, room5, 1, 2).
+layout(classic, room6, 2, 2).
+layout(classic, room7, 2, 1).
+layout(classic, room8, 2, 0).
+
+classic_connection(room1, room2).
+classic_connection(room2, room3).
+classic_connection(room3, room5).
+classic_connection(room5, room6).
+classic_connection(room6, room7).
+classic_connection(room7, room8).
+classic_connection(room8, room4).
+classic_connection(room4, room1).
+
+home(classic, player, room2).
+home(classic, ai, room7).
+
+layout(dungeon, market, 2, 0).
+layout(dungeon, lookout, 4, 0).
+layout(dungeon, north_west, 1, 1).
+layout(dungeon, north_archive, 2, 1).
+layout(dungeon, north_gallery, 3, 1).
+layout(dungeon, north_east, 4, 1).
+layout(dungeon, dungeon_player, 0, 2).
+layout(dungeon, west_gate, 1, 2).
+layout(dungeon, crossroads, 2, 2).
+layout(dungeon, east_gate, 4, 2).
+layout(dungeon, dungeon_ai, 5, 2).
+layout(dungeon, south_west, 1, 3).
+layout(dungeon, south_archive, 2, 3).
+layout(dungeon, south_gallery, 3, 3).
+layout(dungeon, south_east, 4, 3).
+layout(dungeon, vault, 5, 3).
+layout(dungeon, cellar, 1, 4).
+layout(dungeon, den, 3, 4).
+
+home(dungeon, player, dungeon_player).
+home(dungeon, ai, dungeon_ai).
+
+home_room(Actor, Room) :- active_map(Profile), home(Profile, Actor, Room).
 
 room(Room, bounds(Left, Top, Right, Bottom)) :-
     room_layout(Room, Column, Row),
@@ -112,8 +163,10 @@ on_doorway(doorway(y, Boundary, Low, High), X, Y) :-
 
 % Vertical doors belong to the middle column. Horizontal doors belong to the
 % room above the boundary (lower Y).
-doorway_owner(doorway(x, _, _, _), A, B, Owner) :-
-    ( room_layout(A, 1, _) -> Owner = A ; Owner = B ).
+doorway_owner(doorway(x, Boundary, _, _), A, B, Owner) :-
+    ( active_map(classic) ->
+        ( room_layout(A, 1, _) -> Owner = A ; Owner = B )
+    ; room(A,bounds(_,_,Boundary,_)) -> Owner = A ; Owner = B ).
 doorway_owner(doorway(y, Boundary, _, _), A, B, Owner) :-
     room(A, bounds(_, _, _, BottomA)),
     ( BottomA =:= Boundary -> Owner = A ; Owner = B ).

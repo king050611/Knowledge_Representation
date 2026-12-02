@@ -33,18 +33,21 @@ class Player:
         self.visited = {}
         self.centers = {}
         self.edges = {}
+        self.bases = {}
+        self.opening_rooms = board.get("opening_rooms", ("room4", "room5"))
         for room in board["rooms"]:
             left, top, right, bottom = room["bounds"]
             name = room["id"]
             self.centers[name] = ((left+right)/2, (top+bottom)/2)
             self.edges[name] = {}
+            if room["base"] != "none":
+                self.bases[room["base"]] = name
         for door in board["doors"]:
             fixed = door["fixed"]
             mid = (door["low"] + door["high"])/2
             point = (fixed, mid) if door["axis"] == "x" else (mid, fixed)
-            nearby = sorted(self.centers, key=lambda room: hypot(
-                point[0]-self.centers[room][0], point[1]-self.centers[room][1]))
-            a, b = nearby[:2]
+            a, b = door.get("rooms") or sorted(self.centers, key=lambda room: distance(
+                point, self.centers[room]))[:2]
             self.edges[a][b] = self.edges[b][a] = (door["axis"], point)
 
     def advance(self, state, goal, target):
@@ -77,6 +80,8 @@ class Player:
         if state["stun"]:
             return "wait"
         treasure = state["treasure"]
+        trade = state.get("trade", {})
+        intel = trade.get("intel")
         carrying = treasure.get("owner") == "player"
         chasing = treasure.get("owner") == "ai"
         enemy = state.get("enemy")
@@ -107,7 +112,8 @@ class Player:
             if self.strategy == "tactical" and enemy_range <= 7 and not state["enemy_stun"]:
                 if "guard" in available and not state["shield"]:
                     return "guard"
-            return self.advance(state, "room2", self.centers["room2"])
+            home = self.bases["player"]
+            return self.advance(state, home, self.centers[home])
         if chasing and enemy:
             if self.strategy == "tactical" and "stun" in bag and not state["enemy_stun"]:
                 return {"kind": "use", "potion": "stun"}
@@ -115,6 +121,20 @@ class Player:
         if treasure["kind"] == "ground":
             return self.advance(state, self.room_nearest(treasure["position"]), treasure["position"])
         if self.strategy == "tactical":
+            if intel:
+                return self.advance(state, intel["room"], intel["position"])
+            last_rejected = any(e["kind"] == "rejected" and e.get("reason") == "intel_unavailable"
+                                for e in state["events"])
+            if ("thief" in trade.get("ready", ()) and trade["gold"] >= trade["intel_price"]
+                    and not last_rejected and state["tick"] < 205):
+                return {"kind":"buy", "product":"intel"}
+            if len(bag) < 2:
+                for offer in trade.get("offers", ()):
+                    product = offer["product"]
+                    if offer["stock"] and offer["price"] <= trade["gold"] and product not in bag:
+                        return {"kind":"buy", "product":product}
+            if "take_coin" in available:
+                return "take_coin"
             if len(bag) < 2 and items:
                 item = min(items, key=lambda f: distance(pos, f["position"]))
                 if item["potion"] not in {"trap", "unknown"}:
@@ -125,8 +145,8 @@ class Player:
                 return "open_chest"
             if "teleport" in available and self.rng.random() < 0.15:
                 return "teleport"
-        choices = ("room4", "room5") if state["tick"] < 30 else tuple(
-            room for room in self.centers if room not in {"room2", "room7"})
+        choices = self.opening_rooms if state["tick"] < 30 else tuple(
+            room for room in self.centers if room not in self.bases.values())
         room = min(choices, key=lambda candidate: (
             self.visited.get(candidate, -1), distance(pos, self.centers[candidate]), candidate))
         if room == state["room"]:
@@ -138,12 +158,13 @@ def distance(a, b):
     return hypot(a[0]-b[0], a[1]-b[1])
 
 
-def trials(engine, strategy, seeds, external):
+def trials(engine, strategy, seeds, external, profile, audit):
     total = Counter()
     actions = Counter()
+    economy = Counter()
     started = perf_counter()
     for seed in seeds:
-        state = request(engine, "new", seed=seed)
+        state = request(engine, "new", seed=seed, profile=profile)
         player = Player(strategy, seed, state["map"])
         streak = 0
         while state["status"] == "running":
@@ -172,7 +193,10 @@ def trials(engine, strategy, seeds, external):
                     total[event["kind"]] += 1
         total[state["winner"] or "draw"] += 1
         total["ticks"] += state["tick"]
-    return dict(counts=total, tactics=actions, seconds=round(perf_counter()-started, 3))
+        if audit:
+            observed = request(engine, "audit")
+            economy.update({key:value for key,value in observed.items() if key != "ok"})
+    return dict(counts=total, tactics=actions, audit=economy, seconds=round(perf_counter()-started, 3))
 
 
 def main():
@@ -181,15 +205,21 @@ def main():
     parser.add_argument("--swipl", default="swipl")
     parser.add_argument("--planner-python")
     parser.add_argument("--seeds", type=int, default=30)
+    parser.add_argument("--profile", choices=("classic", "dungeon"), default="dungeon")
+    parser.add_argument("--audit", action="store_true")
     args = parser.parse_args()
     command = [args.swipl, "-q", "-f", "none", "-s", "src/ui_bridge.pl", "-g", "serve", "-t", "halt"]
+    if args.audit:
+        command[5] = "tests/agent_audit.pl"
+        command[7] = "serve_audit"
     if args.planner_python:
         command.extend(["--", args.planner_python])
     with subprocess.Popen(command, cwd=args.project, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           encoding="utf-8") as engine:
         try:
             for strategy in STRATEGIES:
-                stats = trials(engine, strategy, range(1,args.seeds+1), bool(args.planner_python))
+                stats = trials(engine, strategy, range(1,args.seeds+1),
+                               bool(args.planner_python), args.profile, args.audit)
                 print(json.dumps(dict(strategy=strategy, **stats), sort_keys=True), flush=True)
         finally:
             engine.stdin.close()
