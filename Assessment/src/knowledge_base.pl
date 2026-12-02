@@ -24,15 +24,19 @@ observe(Actor, State, Previous, Memory, View) :-
     visible_relic(State.treasure, Room, Position, Radius, Treasure),
     memberchk(Actor-Gear, State.equipment),
     gear_details(Gear, _, _, _, Known),
-    findall(Fixture,
-            ( member(Source,State.fixtures), visible_fixture(Room,Position,Radius,Known,Source,Fixture) ),
-            Fixtures),
+    findall(SourceId-Fixture,
+            ( member(Source,State.fixtures), Source = fixture(SourceId,_,_),
+              visible_fixture(Room,Position,Radius,Known,Source,Fixture) ), Observed),
+    pairs_values(Observed, Fixtures),
+    maplist(observed_identity, Observed, Interactions),
     foldl(remember_portal, Fixtures, OldPortals, Portals),
     Memory = memory(Types,Portals,Stale),
     View = view{actor:Actor, position:Position, stun:Stun, room:Room, enemy:Enemy,
                 enemy_stun:EnemyStun, treasure:Treasure, types:Types, fixtures:Fixtures,
-                portals:Portals, stale:Stale,
+                portals:Portals, stale:Stale, interactions:Interactions,
                 gear:Gear, tick:State.tick, status:State.status}.
+
+observed_identity(Id-fixture(_,Kind,At), fixture(Id,Kind,At)).
 
 visible_room_type(trap, item) :- !.
 visible_room_type(Type, Type).
@@ -86,15 +90,7 @@ public_events(Events, Public) :-
 
 public_event(dungeon_event(_), dungeon_event) :- !.
 public_event(Event, Event).
-private_event(rejected(ai, _)).
-private_event(item_taken(ai, _)).
-private_event(used(ai, reach)).
-private_event(trapped(ai)).
-private_event(breaking(ai)).
-private_event(broke(ai)).
-private_event(inspected(ai, _)).
-private_event(guarded(ai)).
-private_event(opened(ai)).
-private_event(teleported(ai)).
-private_event(used(ai, shield)).
-private_event(used(ai, detection)).
+private_event(used(ai, Potion)) :- memberchk(Potion, [reach,shield,detection]).
+private_event(Event) :-
+    compound(Event), compound_name_arguments(Event, Name, [ai|_]),
+    memberchk(Name, [rejected,item_taken,trapped,breaking,broke,inspected,guarded,opened,teleported]).

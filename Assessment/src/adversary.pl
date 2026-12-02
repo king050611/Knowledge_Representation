@@ -9,26 +9,43 @@
 :- use_module(room_contents, [relic_spawn/4]).
 :- use_module(planner, [plan_route/5]).
 :- use_module(facilities, [attack_reach/2, barrier_clear/3]).
-:- use_module(tactics, [choose_tactic/6, interception/2]).
+:- use_module(tactics, [choose_tactic/7, interception/2]).
 
-new_adversary(bot([], none)).
+new_adversary(bot([], none, none)).
 
 % Refresh invalidates the route and observations. Keep the sweep schedule so
 % repeated refreshes cannot send the AI back to its first room every time.
-refresh_adversary(bot(Seen, _), bot(Seen, none)).
+refresh_adversary(Bot, bot(Seen, none, none)) :-
+    bot_state(Bot, Seen, _, _).
 
 adversary_feedback(Events, Before, After) :-
-    ( member(rejected(ai, Reason), Events), memberchk(Reason,[wall,barrier,collision,portal_blocked,portal_occupied]) ->
-        refresh_adversary(Before, After)
-    ; After = Before ).
+    bot_state(Before, Seen, Route, Previous),
+    ( memberchk(attempt(Action, Goal, From, To), Events) ->
+        ( ( memberchk(rejected(ai, Reason), Events)
+          ; From == To, no_progress_action(Action), Reason = no_progress ) ->
+            failure_count(Previous, Action, Goal, Count),
+            After = bot(Seen, none, failure(Action,Goal,Reason,Count))
+        ; Action == wait, From == To -> After = Before
+        ; After = bot(Seen, Route, none) )
+    ; ( memberchk(rejected(ai,_), Events) -> refresh_adversary(Before, After)
+      ; After = Before ) ).
+
+bot_state(bot(Seen,Route,Failure), Seen, Route, Failure).
+bot_state(bot(Seen,Route), Seen, Route, none).
+
+no_progress_action(move(_)).
+no_progress_action(teleport).
+
+failure_count(failure(Action,Goal,_,N), Action, Goal, Next) :- !, Next is N+1.
+failure_count(_, _, _, 1).
 
 adversary_action(View, Backend, Bot0, Bot, Action, Engine) :-
     adversary_action(View, Backend, Bot0, Bot, Action, Engine, _).
 
 adversary_action(View, Backend, Bot0, Bot, Action, Engine, Intent) :-
-    Bot0 = bot(Previous, Cached),
+    bot_state(Bot0, Previous, Cached, Failure),
     remember_room(View, Previous, Seen),
-    Observed = bot(Seen, Cached),
+    Observed = bot(Seen, Cached, Failure),
     ( View.stun > 0 ->
         Action = wait, Bot = Observed, plan_engine(Cached, Engine),
         Intent = intent{purpose:stunned, room:View.room, route:[], reason:cannot_act, replanned:false}
@@ -36,24 +53,44 @@ adversary_action(View, Backend, Bot0, Bot, Action, Engine, Intent) :-
         Bot = Observed, plan_engine(Cached, Engine),
         Intent = intent{purpose:interact, room:View.room, route:[], reason:available_interaction, replanned:false}
     ; destination(View, Seen, Target, Kind) ->
-        select_strategy(View, Backend, Target, Kind, Cached, Plan, Engine, Action, Intent),
-        Bot = bot(Seen, Plan)
+        select_strategy(View, Backend, Target, Kind, Cached, Failure, Plan, Engine, Action, Intent),
+        Bot = bot(Seen, Plan, Failure)
     ; View.treasure == unknown, Previous \== [] ->
-        adversary_action(View, Backend, bot([],none), Bot, Action, Engine, Intent)
+        adversary_action(View, Backend, bot([],none,Failure), Bot, Action, Engine, Intent)
     ; Action = wait, Bot = Observed, plan_engine(Cached, Engine),
       Intent = intent{purpose:wait, room:View.room, route:[], reason:no_destination, replanned:false}
     ).
 
-select_strategy(View, Backend, Target, Kind, Cached, Plan, Engine, Action, Intent) :-
+select_strategy(View, Backend, Target, Kind, Cached, Failure, Plan, Engine, Action, Intent) :-
     ( Kind == deliver, delivery_step(View, Target, Action) ->
         Plan = Cached, plan_engine(Cached, Engine),
         Intent = intent{purpose:deliver, room:room7, route:[], reason:immediate_delivery, replanned:false}
-    ; choose_tactic(View, Target, Kind, Action, Purpose, Reason) ->
+    ; choose_tactic(View, Target, Kind, Action, Purpose, Reason, Mission),
+      \+ repeated_failure(Failure, Action, View.room) ->
         Plan = Cached, plan_engine(Cached, Engine),
-        Intent = intent{purpose:Purpose, room:View.room, route:[], reason:Reason, replanned:false}
-    ; next_route(View, Backend, Target, Cached, Plan, Engine, Action, Goal, Steps, Replanned),
-      Intent = intent{purpose:Kind, room:Goal, route:Steps, reason:advance_to_goal,
+        Intent = intent{purpose:Purpose, room:View.room, route:[], reason:Reason,
+                        replanned:false, mission:Mission}
+    ; next_route(View, Backend, Target, Cached, Plan, Engine, Proposed, Goal, Steps, Replanned),
+      resolve_stall(View, Failure, Goal, Proposed, Action, Why),
+      Intent = intent{purpose:Kind, room:Goal, route:Steps, reason:Why,
                       replanned:Replanned} ).
+
+repeated_failure(failure(Action,Goal,_,Count), Action, Goal) :- Count >= 2.
+
+resolve_stall(View, Failure, Goal, Proposed, Action, Reason) :-
+    ( repeated_failure(Failure, Proposed, Goal), Proposed = move(Target),
+      recovery_step(View, Target, Step) ->
+        Action = move(Step), Reason = avoid_blocked_step
+    ; Action = Proposed, Reason = advance_to_goal ).
+
+recovery_step(View, Target, Step) :-
+    View.position = position(X,Y), Target = position(TX,TY),
+    member(Offset, [4,-4,8,-8]),
+    ( TX =:= X -> NX is X+Offset, NY = Y ; TY =:= Y, NX = X, NY is Y+Offset ),
+    Step = position(NX,NY),
+    clear_segment(View.position, Step), barrier_clear(View.fixtures, View.position, Step),
+    game_parameter(collision_radius, Radius),
+    \+ ( segment_distance(View.enemy,View.position,Step,Gap), Gap < Radius ), !.
 
 delivery_step(View, Target, move(To)) :-
     game_parameter(carry_speed, Speed),
@@ -82,11 +119,19 @@ immediate_action(View, attack) :-
 immediate_action(View, use(stun)) :-
     View.treasure == carried(player),
     View.enemy_stun =:= 0,
-    View.gear = gear(Bag,_,_), memberchk(stun, Bag), !.
+    View.gear = gear(Bag,_,_), memberchk(stun, Bag),
+    base(player, _, Home),
+    game_parameter(carry_speed, Speed),
+    game_parameter(stun_potion_ticks, Duration),
+    distance(View.enemy, Home, ExitGap),
+    distance(View.position, View.enemy, ChaseGap),
+    min(ExitGap,ChaseGap) =< Speed*Duration, !.
 immediate_action(View, use(reach)) :-
     View.treasure == carried(player),
     View.gear = gear(Bag,0,_), memberchk(reach, Bag),
-    game_parameter(vision_radius, Radius), within_sight(View.position, View.enemy, Radius), !.
+    View.enemy_stun =< 1,
+    game_parameter(boosted_attack_radius, Radius), within_sight(View.position, View.enemy, Radius),
+    barrier_clear(View.fixtures,View.position,View.enemy), !.
 destination(View, _, Target, intercept) :- interception(View, Target), !.
 destination(View, _, Target, pursue) :-
     View.treasure == carried(player), !,
@@ -99,8 +144,9 @@ destination(View, _, Target, collect) :-
     approach_relic(View, Ground, Target).
 destination(View, Seen, Target, search) :-
     search_rooms(View.tick, Rooms),
-    findall(key(Hops,Distance)-Point,
+    findall(key(Priority,Hops,Distance)-Point,
             ( member(Room, Rooms), \+ memberchk(Room, Seen), room_center(Room, Point),
+              ( memberchk(Room, View.stale) -> Priority = 0 ; Priority = 1 ),
               plan_route(none, View.room, Room, Route, _), length(Route, Hops),
               distance(View.position, Point, Distance) ), Choices),
     keysort(Choices, [_-Target|_]).

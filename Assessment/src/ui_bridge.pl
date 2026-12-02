@@ -20,11 +20,17 @@ serve :-
 read_requests(Backend, Session) :-
     read_line_to_string(user_input, Line),
     ( Line == end_of_file -> true
-    ; catch(receive(Line, Backend, Session, Next, Response), Error,
-            exception_reply(Error, Session, Next, Response)),
-      json_write_dict(user_output, Response, [width(0)]), nl, flush_output,
+    ; request_json(Line, Backend, Session, Next, Json),
+      writeln(Json), flush_output,
       read_requests(Backend, Next)
     ).
+
+request_json(Line, Backend, Session, Next, Json) :-
+    ( catch(transaction((receive(Line, Backend, Session, Next, Response),
+                          atom_json_dict(Json, Response, [width(0)]))),
+             Error, (exception_reply(Error, Session, Next, Failure),
+                     atom_json_dict(Json, Failure, [width(0)]))) -> true
+    ; Next = Session, atom_json_dict(Json, _{ok:false, error:'Invalid response'}, [width(0)]) ).
 
 receive(Line, Backend, Session, Next, Response) :-
     atom_json_dict(Line, Request, [value_string_as(atom)]),
@@ -73,7 +79,6 @@ reply(Session, Events, Mode, Response) :-
     coordinates(View.position, Position), coordinates(View.enemy, Enemy),
     treasure(View.treasure, Treasure),
     dict_create(Types, rooms, View.types),
-    maplist(fixture_json, View.fixtures, Fixtures),
     View.gear = gear(Bag, Reach, _),
     gear_details(View.gear, _, Guard, Shield, _),
     game_parameter(refresh_interval, Interval),
@@ -85,7 +90,7 @@ reply(Session, Events, Mode, Response) :-
     maplist(event_json, Events, Messages),
     Base = _{ok:true, tick:View.tick, status:Status, winner:Winner, mode:Mode,
              position:Position, enemy:Enemy, room:View.room, stun:View.stun,
-             enemy_stun:View.enemy_stun, treasure:Treasure, types:Types, fixtures:Fixtures,
+             enemy_stun:View.enemy_stun, treasure:Treasure, types:Types,
              inventory:Bag, reach:Reach, guard:Guard, shield:Shield, next_refresh:Refresh,
              available:Available, stale:View.stale,
              ranges:Ranges, engine:Session.engine, events:Messages},
@@ -113,7 +118,9 @@ pickup_details(View, Packet, Response) :-
         Response = Packet.put(pickup, _{distance:Distance, radius:Radius, status:Status})
     ; Response = Packet ).
 
-visible_packet(player, _, Base, Base).
+visible_packet(player, Session, Base, Response) :-
+    maplist(fixture_json, Session.view.fixtures, Fixtures),
+    Response = Base.put(fixtures, Fixtures).
 visible_packet(shared, Session, Base, Response) :-
     Player = Session.view, AI = Session.ai_view,
     coordinates(AI.position, Position),
@@ -167,34 +174,27 @@ treasure(carried(Actor), _{kind:carried, owner:Actor}).
 treasure(ground(Position, Visibility), _{kind:ground, position:XY, visibility:Visibility}) :-
     coordinates(Position, XY).
 
-fixture_json(fixture(_,item(Type),At), _{kind:potion, potion:Type, position:XY}) :- !, coordinates(At, XY).
-fixture_json(fixture(_,barrier(active),At), _{kind:barrier, position:XY, radius:Radius}) :- !,
-    coordinates(At, XY), game_parameter(barricade_radius, Radius).
-fixture_json(fixture(_,chest(State),At), _{kind:chest, state:State, position:XY}) :- !,
-    coordinates(At, XY).
-fixture_json(fixture(_,portal(_,State),At), _{kind:portal, state:State, position:XY}) :- !,
-    coordinates(At, XY).
-fixture_json(fixture(_,_,At), _{kind:unknown, position:XY}) :- coordinates(At, XY).
+fixture_json(fixture(_,Kind,At), Json) :-
+    coordinates(At, XY), fixture_fields(Kind, Fields), Json = Fields.put(position, XY).
+
+fixture_fields(item(Type), _{kind:potion, potion:Type}) :- !.
+fixture_fields(barrier(active), _{kind:barrier, radius:Radius}) :- !, game_parameter(barricade_radius, Radius).
+fixture_fields(chest(State), _{kind:chest, state:State}) :- !.
+fixture_fields(portal(_,State), _{kind:portal, state:State}) :- !.
+fixture_fields(_, _{kind:unknown}).
 
 event_json(Event, Message) :-
     ( known_event_json(Event, Known) -> Message = Known ; Message = _{kind:unknown} ).
 
-known_event_json(guarded(Actor), _{kind:guarded, actor:Actor}).
+known_event_json(Kind, _{kind:Kind}) :- memberchk(Kind, [dungeon_event,refreshed]).
+known_event_json(Event, _{kind:Kind, actor:Actor}) :-
+    compound(Event), compound_name_arguments(Event, Kind, [Actor]),
+    memberchk(Kind, [guarded,opened,teleported,dropped,picked,won,trapped,breaking,broke]).
 known_event_json(defended(Actor,Defense), _{kind:defended, actor:Actor, defense:Defense}).
-known_event_json(inspected(Actor,Kind), _{kind:inspected, actor:Actor, potion:Kind}).
-known_event_json(opened(Actor), _{kind:opened, actor:Actor}).
-known_event_json(teleported(Actor), _{kind:teleported, actor:Actor}).
-known_event_json(dungeon_event, _{kind:dungeon_event}).
 known_event_json(rejected(Actor, Reason), _{kind:rejected, actor:Actor, reason:Reason}).
-known_event_json(dropped(Actor), _{kind:dropped, actor:Actor}).
-known_event_json(picked(Actor), _{kind:picked, actor:Actor}).
-known_event_json(won(Actor), _{kind:won, actor:Actor}).
-known_event_json(refreshed, _{kind:refreshed}).
-known_event_json(item_taken(Actor,Kind), _{kind:item_taken, actor:Actor, potion:Kind}).
-known_event_json(used(Actor,Kind), _{kind:used, actor:Actor, potion:Kind}).
-known_event_json(trapped(Actor), _{kind:trapped, actor:Actor}).
-known_event_json(breaking(Actor), _{kind:breaking, actor:Actor}).
-known_event_json(broke(Actor), _{kind:broke, actor:Actor}).
+known_event_json(Event, _{kind:Kind, actor:Actor, potion:Potion}) :-
+    compound(Event), compound_name_arguments(Event, Kind, [Actor,Potion]),
+    memberchk(Kind, [inspected,item_taken,used]).
 
 exception_reply(Error, Session, Session, _{ok:false, error:Message}) :-
     message_to_string(Error, Message).

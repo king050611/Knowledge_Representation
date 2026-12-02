@@ -20,22 +20,26 @@ prepare_match(Backend, Spawn, Session) :-
     observe(player, State, [], PlayerMemory, View),
     observe(ai, State, [], AiMemory, AiView),
     Session = session{backend:Backend, bot:Bot, player:PlayerMemory, ai:AiMemory,
-                      engine:ready, view:View, ai_view:AiView, ai_trace:none}.
+                      engine:ready, view:View, ai_view:AiView, ai_trace:none, mission:none}.
 
 play_turn(Command, Session, Next, Events) :-
     once(step_match(Command, Session, Next, Events)).
 
 step_match(Command, Session, Next, Events) :-
     Session.view.status == running,
+    world_snapshot(Before),
+    Before.tick =:= Session.view.tick,
     ( once(player_action(Command, Session.view.position, PlayerAction)) ->
         Feedback = []
     ; PlayerAction = wait, Feedback = [rejected(player, invalid_command)]
     ),
-    world_snapshot(Before),
-    observe(ai, Before, Session.ai, _, AiView),
+    observe(ai, Before, Session.ai, _, AiObserved),
+    AiView = AiObserved.put(mission, Session.mission),
     adversary_action(AiView, Session.backend, Session.bot, Bot0, AiAction, PlannedWith, Intent),
     ( PlannedWith == ready -> Engine = Session.engine ; Engine = PlannedWith ),
     apply_round(PlayerAction, AiAction, AllEvents),
+    world_snapshot(After),
+    memberchk(ai-actor(AiPosition,_), After.actors),
     public_events(AllEvents, Public),
     append(Feedback, Public, Events),
     ( memberchk(refreshed, AllEvents) ->
@@ -45,16 +49,26 @@ step_match(Command, Session, Next, Events) :-
         forget_portals(Session.player, PreviousPlayer), forget_portals(Session.ai, PreviousAi),
         refresh_adversary(Bot0, Bot)
     ; PreviousPlayer = Session.player, PreviousAi = Session.ai,
-      adversary_feedback(AllEvents, Bot0, Bot)
+      adversary_feedback([attempt(AiAction,Intent.room,AiView.position,AiPosition)|AllEvents], Bot0, Bot)
     ),
-    world_snapshot(After),
     observe(player, After, PreviousPlayer, PlayerMemory, View),
     observe(ai, After, PreviousAi, AiMemory, AiAfter),
+    next_mission(Session.mission, Intent, AllEvents, AiView, AiAfter, Mission),
     include(ai_event(AiAction), AllEvents, AiEvents),
     Trace = Intent.put(_{action:AiAction, from:AiView.position, to:AiAfter.position,
                           events:AiEvents}),
     Next = Session.put(_{bot:Bot, player:PlayerMemory, ai:AiMemory, engine:Engine,
-                          view:View, ai_view:AiAfter, ai_trace:Trace}).
+                          view:View, ai_view:AiAfter, ai_trace:Trace, mission:Mission}).
+
+next_mission(_, _, Events, Before, After, none) :-
+    ( Before.room \== After.room
+    ; Before.treasure \== After.treasure
+    ; memberchk(refreshed, Events)
+    ; memberchk(dungeon_event(portal_activation), Events)
+    ), !.
+next_mission(Previous, Intent, _, _, _, Mission) :-
+    ( get_dict(mission, Intent, Selected), Selected \== none -> Mission = Selected
+    ; Mission = Previous ).
 
 ai_event(attack, dropped(player)) :- !.
 ai_event(attack, defended(player,_)) :- !.

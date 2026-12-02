@@ -2,15 +2,7 @@
 
 :- use_module(config, [game_parameter/2]).
 
-player_action(wait, _, wait).
-player_action(take, _, take).
-player_action(attack, _, attack).
-player_action(take_item, _, take_item).
-player_action(break, _, break).
-player_action(guard, _, guard).
-player_action(inspect, _, inspect).
-player_action(open_chest, _, open_chest).
-player_action(teleport, _, teleport).
+player_action(Action, _, Action) :- simple_action(Action).
 player_action(use(Kind), _, use(Kind)) :- potion_kind(Kind).
 player_action(move(X, Y), _, move(position(X, Y))) :- valid_coordinate(X), valid_coordinate(Y).
 player_action(direction(Direction), position(X, Y), move(position(TX, TY))) :-
@@ -34,6 +26,8 @@ parse_words(["move", XText, YText], move(X, Y)) :-
 parse_words(["use", Text], use(Kind)) :- atom_string(Kind, Text), potion_kind(Kind).
 parse_words([Text], direction(Direction)) :- atom_string(Direction, Text), direction(Direction, _, _).
 parse_words([Text], Action) :- atom_string(Action, Text),
-    memberchk(Action, [wait,take,attack,take_item,break,guard,inspect,open_chest,teleport,look,help,quit]).
+    ( simple_action(Action) ; memberchk(Action, [look,help,quit]) ).
 
+simple_action(Action) :-
+    member(Action, [wait,take,attack,take_item,break,guard,inspect,open_chest,teleport]).
 potion_kind(Kind) :- memberchk(Kind, [stun,reach,shield,detection]).

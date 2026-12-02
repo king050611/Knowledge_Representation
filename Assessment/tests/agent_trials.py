@@ -1,0 +1,199 @@
+"""Compare agents with public views, fixed world seeds and a separate player RNG."""
+
+import argparse
+from collections import Counter, deque
+import json
+from math import hypot
+from pathlib import Path
+import random
+import subprocess
+from time import perf_counter
+
+
+STRATEGIES = ("random", "greedy", "tactical")
+
+
+def request(engine, command, **fields):
+    engine.stdin.write(json.dumps(dict(command=command, **fields)) + "\n")
+    engine.stdin.flush()
+    packet = json.loads(engine.stdout.readline())
+    if not packet["ok"]:
+        raise RuntimeError(packet["error"])
+    return packet
+
+
+def move(x, y):
+    return {"kind": "move", "x": x, "y": y}
+
+
+class Player:
+    def __init__(self, strategy, seed, board):
+        self.strategy = strategy
+        self.rng = random.Random(seed)
+        self.visited = {}
+        self.centers = {}
+        self.edges = {}
+        for room in board["rooms"]:
+            left, top, right, bottom = room["bounds"]
+            name = room["id"]
+            self.centers[name] = ((left+right)/2, (top+bottom)/2)
+            self.edges[name] = {}
+        for door in board["doors"]:
+            fixed = door["fixed"]
+            mid = (door["low"] + door["high"])/2
+            point = (fixed, mid) if door["axis"] == "x" else (mid, fixed)
+            nearby = sorted(self.centers, key=lambda room: hypot(
+                point[0]-self.centers[room][0], point[1]-self.centers[room][1]))
+            a, b = nearby[:2]
+            self.edges[a][b] = self.edges[b][a] = (door["axis"], point)
+
+    def advance(self, state, goal, target):
+        room, (x, y) = state["room"], state["position"]
+        if room == goal:
+            return move(*target)
+        pending = deque([(neighbor, neighbor) for neighbor in self.edges[room]])
+        seen = {room}
+        while pending:
+            current, entry = pending.popleft()
+            if current == goal:
+                break
+            if current not in seen:
+                seen.add(current)
+                pending.extend((neighbor, entry) for neighbor in self.edges[current])
+        axis, (dx, dy) = self.edges[room][entry]
+        ex, ey = self.centers[entry]
+        if axis == "x":
+            return move(x, dy) if y != dy else move(dx + (2 if ex > dx else -2), dy)
+        return move(dx, y) if x != dx else move(dx, dy + (2 if ey > dy else -2))
+
+    def room_nearest(self, point):
+        x, y = point
+        return min(self.centers, key=lambda room: hypot(x-self.centers[room][0],
+                                                        y-self.centers[room][1]))
+
+    def choose(self, state):
+        pos = state["position"]
+        self.visited[state["room"]] = state["tick"]
+        if state["stun"]:
+            return "wait"
+        treasure = state["treasure"]
+        carrying = treasure.get("owner") == "player"
+        chasing = treasure.get("owner") == "ai"
+        enemy = state.get("enemy")
+        enemy_range = distance(pos, enemy) if enemy else float("inf")
+        available = set(state["available"])
+        close_fixtures = [f for f in state["fixtures"] if distance(pos, f["position"]) <= 6]
+        items = [f for f in close_fixtures if f["kind"] == "potion"]
+        bag = state["inventory"]
+        ready = state.get("pickup", {}).get("status") == "ready"
+        can_attack = chasing and enemy_range <= state["ranges"]["attack"]
+        if self.strategy == "random":
+            candidates = ["wait"]
+            candidates += [self.advance(state, room, self.centers[room]) for room in self.edges[state["room"]]]
+            candidates.extend(sorted(available - {"teleport"}))
+            candidates.extend({"kind": "use", "potion": potion} for potion in sorted(set(bag)))
+            if items and len(bag) < 2:
+                candidates.append("take_item")
+            if ready:
+                candidates.append("take")
+            if can_attack:
+                candidates.append("attack")
+            return self.rng.choice(candidates)
+        if ready:
+            return "take"
+        if can_attack:
+            return "attack"
+        if carrying:
+            if self.strategy == "tactical" and enemy_range <= 7 and not state["enemy_stun"]:
+                if "guard" in available and not state["shield"]:
+                    return "guard"
+            return self.advance(state, "room2", self.centers["room2"])
+        if chasing and enemy:
+            if self.strategy == "tactical" and "stun" in bag and not state["enemy_stun"]:
+                return {"kind": "use", "potion": "stun"}
+            return self.advance(state, self.room_nearest(enemy), enemy)
+        if treasure["kind"] == "ground":
+            return self.advance(state, self.room_nearest(treasure["position"]), treasure["position"])
+        if self.strategy == "tactical":
+            if len(bag) < 2 and items:
+                item = min(items, key=lambda f: distance(pos, f["position"]))
+                if item["potion"] not in {"trap", "unknown"}:
+                    return "take_item"
+                if "inspect" in available:
+                    return "inspect"
+            if len(bag) < 2 and "open_chest" in available:
+                return "open_chest"
+            if "teleport" in available and self.rng.random() < 0.15:
+                return "teleport"
+        choices = ("room4", "room5") if state["tick"] < 30 else tuple(
+            room for room in self.centers if room not in {"room2", "room7"})
+        room = min(choices, key=lambda candidate: (
+            self.visited.get(candidate, -1), distance(pos, self.centers[candidate]), candidate))
+        if room == state["room"]:
+            return "wait"
+        return self.advance(state, room, self.centers[room])
+
+
+def distance(a, b):
+    return hypot(a[0]-b[0], a[1]-b[1])
+
+
+def trials(engine, strategy, seeds, external):
+    total = Counter()
+    actions = Counter()
+    started = perf_counter()
+    for seed in seeds:
+        state = request(engine, "new", seed=seed)
+        player = Player(strategy, seed, state["map"])
+        streak = 0
+        while state["status"] == "running":
+            action = player.choose(state)
+            state = request(engine, "turn", action=action)
+            trace = request(engine, "view", mode="shared")["ai"]["trace"]
+            kind = trace["action"]["kind"]
+            if kind != "move":
+                actions[trace["action"].get("potion", kind)] += 1
+            moved = distance(trace["from"], trace["to"]) > 0.001
+            total["moves"] += kind == "move"
+            total["effective_moves"] += kind == "move" and moved
+            total["teleports"] += kind == "teleport"
+            total["successful_teleports"] += kind == "teleport" and moved
+            rejected = sum(e["kind"] == "rejected" for e in trace["events"])
+            total["ai_rejected"] += rejected
+            total["player_rejected"] += sum(e["kind"] == "rejected" for e in state["events"])
+            stalled = bool(rejected) or (kind == "move" and not moved)
+            streak = streak+1 if stalled else 0
+            total["repeated_failures"] += streak > 1
+            total["longest_failure_streak"] = max(total["longest_failure_streak"], streak)
+            total["route_plans"] += trace["replanned"]
+            total["planner_fallbacks"] += external and trace["replanned"] and state["engine"] == "local"
+            for event in state["events"]:
+                if event["kind"] in {"picked", "dropped"}:
+                    total[event["kind"]] += 1
+        total[state["winner"] or "draw"] += 1
+        total["ticks"] += state["tick"]
+    return dict(counts=total, tactics=actions, seconds=round(perf_counter()-started, 3))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--project", type=Path, default=Path(__file__).resolve().parents[1])
+    parser.add_argument("--swipl", default="swipl")
+    parser.add_argument("--planner-python")
+    parser.add_argument("--seeds", type=int, default=30)
+    args = parser.parse_args()
+    command = [args.swipl, "-q", "-f", "none", "-s", "src/ui_bridge.pl", "-g", "serve", "-t", "halt"]
+    if args.planner_python:
+        command.extend(["--", args.planner_python])
+    with subprocess.Popen(command, cwd=args.project, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          encoding="utf-8") as engine:
+        try:
+            for strategy in STRATEGIES:
+                stats = trials(engine, strategy, range(1,args.seeds+1), bool(args.planner_python))
+                print(json.dumps(dict(strategy=strategy, **stats), sort_keys=True), flush=True)
+        finally:
+            engine.stdin.close()
+
+
+if __name__ == "__main__":
+    main()

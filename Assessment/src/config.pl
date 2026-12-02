@@ -31,10 +31,11 @@ game_parameter(portal_carry, true).
 game_parameter(event_check_interval, 15).
 game_parameter(event_probability, 0.40).
 game_parameter(event_object_limit, 8).
-game_parameter(tactic_score(escape), 80).
-game_parameter(tactic_score(portal), 60).
-game_parameter(tactic_score(supply), 30).
+game_parameter(tactic_score(escape), 12).
+game_parameter(tactic_score(portal), 6).
+game_parameter(tactic_score(supply), 10).
 game_parameter(supply_deadline, 250).
+game_parameter(tactical_budget, 5).
 
 % Development paths are relative to this source file, independent of the shell's current directory.
 default_pddl_files(Domain, Problem) :-

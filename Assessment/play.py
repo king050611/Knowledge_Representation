@@ -35,6 +35,11 @@ POTIONS = {"stun": "眩晕", "reach": "射程", "shield": "护盾", "detection":
            "trap": "陷阱", "unknown": "未知"}
 TACTICAL_CONTROLS = (("q", "guard", "防御"), ("i", "inspect", "鉴定"),
                      ("c", "open_chest", "开宝箱"), ("t", "teleport", "传送"))
+BASIC_CONTROLS = (("e", "take", "拾取宝物 E"), ("f", "attack", "攻击 F"),
+                  ("g", "take_item", "拾取药剂 G"), ("b", "break", "拆挡板 B · 连续两轮"),
+                  ("space", "wait", "等待 空格"))
+ACTION_KEYS = {key: action for key, action, _ in BASIC_CONTROLS + TACTICAL_CONTROLS}
+POTION_KEYS = dict(zip("1234", ("stun", "reach", "shield", "detection")))
 
 
 class Engine:
@@ -297,17 +302,11 @@ class GameWindow:
         self.label(sidebar, "虚线攻击 · 蓝圈拾取 · 紫环传送门", MUTED, 9).pack(anchor="w")
         controls = tk.Frame(sidebar, bg=PANEL)
         controls.pack(fill="x", pady=(10, 9))
-        self.take_button = self.button(controls, "拾取宝物 E", lambda: self.turn("take"))
-        self.attack_button = self.button(controls, "攻击 F", lambda: self.turn("attack"))
-        self.collect_button = self.button(controls, "拾取药剂 G", lambda: self.turn("take_item"))
-        self.break_button = self.button(controls, "拆挡板 B · 连续两轮", lambda: self.turn("break"))
-        self.wait_button = self.button(controls, "等待 空格", lambda: self.turn("wait"))
-        self.action_buttons = (self.take_button, self.attack_button, self.collect_button,
-                               self.break_button, self.wait_button)
-        self.tactical_buttons = {
-            action: self.button(controls, f"{name} {key.upper()}", lambda action=action: self.turn(action))
-            for key, action, name in TACTICAL_CONTROLS
-        }
+        basic = {action: self.action_button(controls, action, name) for _, action, name in BASIC_CONTROLS}
+        self.take_button, self.attack_button = basic["take"], basic["attack"]
+        self.action_buttons = tuple(basic.values())
+        self.tactical_buttons = {action: self.action_button(controls, action, f"{name} {key.upper()}")
+                                 for key, action, name in TACTICAL_CONTROLS}
         controls.columnconfigure((0, 1), weight=1)
         for index, button in enumerate((*self.action_buttons, *self.tactical_buttons.values())):
             button.grid(row=index//2, column=index%2, sticky="ew", padx=2, pady=2)
@@ -315,8 +314,8 @@ class GameWindow:
         inventory.pack(fill="x", pady=(0, 8))
         self.potion_buttons = {}
         inventory.columnconfigure((0, 1), weight=1)
-        for index, kind in enumerate(("stun", "reach", "shield", "detection")):
-            name = f"{index+1} {POTIONS[kind]}"
+        for index, (key, kind) in enumerate(POTION_KEYS.items()):
+            name = f"{key} {POTIONS[kind]}"
             button = self.button(inventory, name, lambda kind=kind: self.use_potion(kind))
             button.grid(row=index//2, column=index%2, sticky="ew", padx=2, pady=1)
             self.potion_buttons[kind] = (button, name)
@@ -353,6 +352,9 @@ class GameWindow:
         if self.history.size() > 60:
             self.history.delete(60, tk.END)
 
+    def action_button(self, parent, action, name):
+        return self.button(parent, name, lambda: self.turn(action))
+
     def new(self):
         if not self.busy:
             self.clear_keys()
@@ -387,13 +389,11 @@ class GameWindow:
                 if self.move_timer is None:
                     self.move_timer = self.window.after(55, self.repeat_move)
             return "break"
-        actions = {"e": "take", "f": "attack", "g": "take_item", "b": "break", "space": "wait"}
-        actions.update({shortcut: action for shortcut, action, _ in TACTICAL_CONTROLS})
-        if key in actions:
-            self.turn(actions[key])
+        if key in ACTION_KEYS:
+            self.turn(ACTION_KEYS[key])
             return "break"
-        if key in {"1", "2", "3", "4"}:
-            self.use_potion(("stun", "reach", "shield", "detection")[int(key)-1])
+        if key in POTION_KEYS:
+            self.use_potion(POTION_KEYS[key])
             return "break"
         if key == "v":
             self.toggle_mode()
@@ -522,7 +522,9 @@ def ai_summary(ai):
               "prepare_to_escape": "使用护盾后撤离", "available_interaction": "当前可直接交互",
               "identify_local_item": "先鉴定附近药剂", "identify_room_supplies": "鉴定房内补给",
               "known_safe_item": "拾取已鉴定的补给", "open_local_supply": "取得宝箱补给",
-              "cannot_act": "眩晕中", "no_destination": "没有可选目标"}.get(trace.get("reason"))
+              "cannot_act": "眩晕中", "no_destination": "没有可选目标",
+              "avoid_blocked_step": "换一步绕开连续受阻的位置",
+              "approach_supply": "接近值得获取的补给", "approach_portal": "接近已知捷径"}.get(trace.get("reason"))
     if reason:
         lines.append(reason)
     action = trace["action"]
@@ -545,28 +547,16 @@ def ai_summary(ai):
 def event_message(event):
     kind = event["kind"]
     who = "你" if event.get("actor") == "player" else "AI"
-    if kind == "refreshed":
-        return "空房发生换位"
-    if kind == "dungeon_event":
-        return "地下城的空房发生变化"
     if kind == "inspected":
         return f"{who}鉴定了{POTIONS.get(event['potion'], '未知')}药剂"
-    if kind == "defended":
-        return f"{who}挡下了攻击"
-    if kind in {"guarded", "opened", "teleported"}:
-        return who + {"guarded": "进入防御", "opened": "开启宝箱", "teleported": "通过传送门"}[kind]
-    if kind == "picked":
-        return f"{who}取得宝物"
-    if kind == "dropped":
-        return f"{who}被击中，宝物已落地"
-    if kind == "won":
-        return f"{who}带回了宝物"
-    if kind == "trapped":
-        return "触发伪装药剂陷阱"
-    if kind == "breaking":
-        return "正在拆挡板，再按一次 B"
-    if kind == "broke":
-        return "挡板已拆除"
+    description = {"refreshed": "空房发生换位", "dungeon_event": "地下城的空房发生变化",
+                   "defended": f"{who}挡下了攻击", "guarded": f"{who}进入防御",
+                   "opened": f"{who}开启宝箱", "teleported": f"{who}通过传送门",
+                   "picked": f"{who}取得宝物", "dropped": f"{who}被击中，宝物已落地",
+                   "won": f"{who}带回了宝物", "trapped": "触发伪装药剂陷阱",
+                   "breaking": "正在拆挡板，再按一次 B", "broke": "挡板已拆除"}
+    if kind in description:
+        return description[kind]
     if kind in {"item_taken", "used"}:
         potion = POTIONS.get(event["potion"], "未知") + "药剂"
         return who + ("拾取了" if kind == "item_taken" else "使用了") + potion
@@ -574,6 +564,7 @@ def event_message(event):
             "barrier": "挡板阻挡 · 可绕行或用 B 拆除", "no_item": "靠近药剂再拾取",
             "no_barrier": "靠近挡板再拆除", "bag_full": "药剂背包已满",
             "no_potion": "没有这类药剂", "guard_cooldown": "防御尚在冷却",
+            "item_contested": "这瓶药剂已被对手抢先拾取",
             "no_unknown_item": "附近没有可鉴定药剂", "no_closed_chest": "附近没有未开的宝箱",
             "no_portal": "附近没有可用传送门", "portal_occupied": "传送落点当前不可用",
             "portal_blocked": "本轮传送受阻", "portal_carry": "持宝时无法传送",

@@ -1,7 +1,7 @@
 :- module(relic_rush_facilities,
           [ initial_objects/3, relocate_potion/3, empty_equipment/1, attack_reach/2,
             barrier_clear/3, stop_at_barrier/4, safe_relic_drop/3, facility_turn/4,
-            gear_details/5, forget_equipment/2, defend_hit/5
+            gear_details/5, forget_equipment/2, defend_hit/5, closest_fixture/5
           ]).
 
 :- use_module(config, [game_parameter/2]).
@@ -29,10 +29,12 @@ relocate_potion(Room, Objects, Placed) :-
     relocate_objects(Objects, Room, [], Placed).
 
 relocate_objects([], _, _, []).
-relocate_objects([Object|Rest], Room, Previous, [Placed|Tail]) :-
+relocate_objects([Object|Rest], Room, Previous, Result) :-
     append(Previous, Rest, Reserved),
-    relocate_object(Object, Room, Reserved, Placed),
-    relocate_objects(Rest, Room, [Placed|Previous], Tail).
+    ( relocate_object(Object, Room, Reserved, Placed) ->
+        Result = [Placed|Tail], Next = [Placed|Previous]
+    ; Result = Tail, Next = Previous ),
+    relocate_objects(Rest, Room, Next, Tail).
 
 relocate_object(potion(X,Y,Kind), Room, Reserved, potion(NX,NY,Kind)) :- !,
     choose_potion_position(Room, Reserved, position(X,Y), position(NX,NY)).
@@ -41,8 +43,7 @@ relocate_object(object(Id,item(Kind),X,Y), Room, Reserved, object(Id,item(Kind),
 relocate_object(Object, _, _, Object).
 
 choose_potion_position(Room, Reserved, Previous, Position) :-
-    ( potion_position(Room, Reserved, Previous, Candidate) -> Position = Candidate
-    ; Position = Previous ).
+    once(potion_position(Room, Reserved, Previous, Position)).
 
 potion_position(Room, Objects, Previous, position(X, Y)) :-
     once(room(Room, bounds(Left, Top, Right, Bottom))),
@@ -52,16 +53,21 @@ potion_position(Room, Objects, Previous, position(X, Y)) :-
     numlist(Margin, MaxY, LocalY), random_permutation(LocalY, ShuffledY),
     findall(Center-Radius,
             ( member(Object, Objects), potion_clearance(Object, Center, Radius) ), Reserved),
-    member(X, ShuffledX), member(Y, ShuffledY),
-    position(X, Y) \== Previous,
-    \+ ( member(Center-Radius, Reserved), distance(position(X, Y), Center, D), D < Radius ), !.
+    ( member(X, ShuffledX), member(Y, ShuffledY), position(X,Y) \== Previous
+    ; Previous = position(X,Y), number(X), number(Y),
+      between_bounds(Margin, MaxX, X), between_bounds(Margin, MaxY, Y)
+    ),
+    \+ ( member(Center-Radius, Reserved), distance(position(X, Y), Center, D), D < Radius ).
+
+between_bounds(Low, High, Value) :- Low =< Value, Value =< High.
 
 potion_clearance(barricade(X, Y, active), position(X, Y), Radius) :-
     game_parameter(drop_margin, Margin), exclusion_radius(barrier(active), Margin, Radius).
 potion_clearance(relic(X, Y), position(X, Y), Radius) :-
     game_parameter(drop_margin, Radius).
-potion_clearance(object(_, _, X, Y), position(X, Y), Radius) :-
-    number(X), number(Y), game_parameter(drop_margin, Radius).
+potion_clearance(object(_, Kind, X, Y), position(X, Y), Radius) :-
+    number(X), number(Y), game_parameter(drop_margin, Margin),
+    exclusion_radius(Kind, Margin, Radius).
 potion_clearance(potion(X,Y,_), position(X,Y), Radius) :-
     number(X), number(Y), game_parameter(drop_margin, Radius).
 
@@ -174,8 +180,9 @@ facility_command(open_chest).
 
 perform(take_item, Actor, Position, Before, In, Out, Events) :-
     game_parameter(pickup_radius, Radius),
-    ( nearby_fixture(item(Kind), Position, Radius, Before.fixtures, In.consumed, Id) ->
-        collect_item(Kind, Actor, Id, In, Out, Events)
+    ( closest_fixture(Position, Radius, Before.fixtures, item(_), fixture(Id,item(Kind),_)) ->
+        ( memberchk(Id, In.consumed) -> Out = In, Events = [rejected(Actor,item_contested)]
+        ; collect_item(Kind, Actor, Id, In, Out, Events) )
     ; Out = In, Events = [rejected(Actor, no_item)] ).
 perform(use(Kind), Actor, Position, Before, In, Out, Events) :-
     memberchk(Actor-gear(Bag,Reach,Break), In.equipment),
@@ -186,7 +193,8 @@ perform(use(Kind), Actor, Position, Before, In, Out, Events) :-
     ; Out = In, Events = [rejected(Actor, no_potion)] ).
 perform(break, Actor, Position, Before, In, Out, Events) :-
     game_parameter(barricade_reach, Radius),
-    ( nearby_fixture(barrier(active), Position, Radius, Before.fixtures, In.broken, Id) ->
+    ( closest_fixture(Position, Radius, Before.fixtures, barrier(active), fixture(Id,_,_)),
+      \+ memberchk(Id, In.broken) ->
         memberchk(Actor-OldGear, Before.equipment), gear_details(OldGear, Previous, _, _, _),
         ( Previous == Id -> Out = In.put(broken, [Id|In.broken]), Events = [broke(Actor)]
         ; memberchk(Actor-Gear, In.equipment), Gear = gear(Bag,Reach,_),
@@ -207,24 +215,27 @@ perform(inspect, Actor, Position, Before, In, Out, Events) :-
     memberchk(Actor-Gear, In.equipment), Gear = gear(Bag,Reach,_),
     gear_details(Gear, Break, Guard, Shield, Known),
     game_parameter(interaction_radius, Radius),
-    append(Known, In.consumed, Unavailable),
-    ( nearby_fixture(item(Kind), Position, Radius, Before.fixtures, Unavailable, Id) ->
+    exclude(identified(Known), Before.fixtures, Unknown),
+    ( closest_fixture(Position, Radius, Unknown, item(_), fixture(Id,item(Kind),_)),
+      \+ memberchk(Id, In.consumed) ->
         set_gear_status(Actor, Bag, Reach, Break, Guard, Shield, [Id|Known], In, Out),
         Events = [inspected(Actor, Kind)]
     ; Out = In, Events = [rejected(Actor, no_unknown_item)] ).
 perform(open_chest, Actor, Position, Before, In, Out, Events) :-
     game_parameter(interaction_radius, Radius),
-    ( nearby_fixture(chest(closed,_), Position, Radius, Before.fixtures, In.opened, Id) ->
+    ( closest_fixture(Position, Radius, Before.fixtures, chest(closed,_), fixture(Id,_,_)),
+      \+ memberchk(Id, In.opened) ->
         Out = In.put(opened, [Id|In.opened]), Events = [opened(Actor)]
     ; Out = In, Events = [rejected(Actor, no_closed_chest)] ).
 
-nearby_fixture(Kind, Position, Radius, Fixtures, Unavailable, Id) :-
-    findall(D-Candidate,
-            ( member(fixture(Candidate, Kind, At), Fixtures),
-              \+ memberchk(Candidate, Unavailable),
-              within_sight(Position, At, Radius), distance(Position, At, D) ), Pairs),
-    keysort(Pairs, [_-Id|_]),
-    memberchk(fixture(Id,Kind,_), Fixtures).
+identified(Known, fixture(Id,_,_)) :- memberchk(Id, Known).
+
+% Rank the action-before targets by distance and stable identity, even on ties.
+closest_fixture(From, Radius, Fixtures, Pattern, Target) :-
+    findall(key(Distance,Id)-fixture(Id,Kind,At),
+            ( member(fixture(Id,Kind,At), Fixtures), Kind = Pattern,
+              within_sight(From, At, Radius), distance(From, At, Distance) ), Choices),
+    keysort(Choices, [_-Target|_]).
 
 collect_item(trap, Actor, Id, In, Out, [trapped(Actor)]) :-
     !, game_parameter(trap_stun_ticks, Duration),

@@ -4,7 +4,7 @@
 :- use_module(world_map, [clear_segment/2, in_base/3, within_sight/3, distance/3,
                           cardinal_target/3, on_segment/4, legal_position/2]).
 :- use_module(facilities, [attack_reach/2, barrier_clear/3, stop_at_barrier/4,
-                           safe_relic_drop/3, facility_turn/4, defend_hit/5]).
+                           safe_relic_drop/3, facility_turn/4, defend_hit/5, closest_fixture/5]).
 
 resolve_round(Before, PlayerAction, AiAction, After, Events) :-
     Tick is Before.tick+1,
@@ -48,7 +48,7 @@ propose_move(Actor, teleport, Stun, Position, State, To, Event) :-
     ; State.treasure == carried(Actor), game_parameter(portal_carry, false) ->
         To = Position, Event = rejected(Actor, portal_carry)
     ; portal_destination(State.fixtures, Position, Destination) ->
-        member(Rival-actor(Other,_), State.actors), Rival \== Actor,
+        once((member(Rival-actor(Other,_), State.actors), Rival \== Actor)),
         game_parameter(collision_radius, Radius), distance(Other, Destination, Gap),
         ( Gap < Radius -> To = Position, Event = rejected(Actor, portal_occupied)
         ; To = Destination, Event = portal )
@@ -57,9 +57,8 @@ propose_move(_, _, _, Position, _, Position, none).
 
 portal_destination(Fixtures, From, Destination) :-
     game_parameter(interaction_radius, Radius),
-    findall(D-Id-Pair, (member(fixture(Id,portal(Pair,active),At), Fixtures),
-                      within_sight(From,At,Radius), distance(From,At,D)), Nearby),
-    keysort(Nearby, [_-Source-Selected|_]),
+    closest_fixture(From, Radius, Fixtures, portal(_,active),
+                    fixture(Source,portal(Selected,active),_)),
     member(fixture(Target,portal(Selected,active),Destination), Fixtures), Target \== Source,
     Destination = position(X,Y), legal_position(X,Y), \+ in_base(_,X,Y),
     barrier_clear(Fixtures, Destination, Destination), !.
@@ -133,16 +132,13 @@ paths_clear(position(PX, PY), position(QX, QY), position(AX, AY), position(BX, B
     game_parameter(collision_radius, Min),
     (X+DX*T)^2+(Y+DY*T)^2 >= Min*Min.
 
-move_event(_, rejected(Actor, Reason), _, _, _, [rejected(Actor, Reason)]) :- !.
-move_event(Actor, none, Start, Proposal, End, Events) :-
-    ( Start == End, Start \== Proposal -> Events = [rejected(Actor, collision)]
-    ; Events = [] ).
-
-move_outcome(Actor, portal, _, Proposal, _, End, Events) :- !,
+move_outcome(_, rejected(Actor,Reason), _, _, _, _, [rejected(Actor,Reason)]).
+move_outcome(Actor, portal, _, Proposal, _, End, Events) :-
     ( End == Proposal -> Events = [teleported(Actor)]
     ; Events = [rejected(Actor, portal_blocked)] ).
-move_outcome(Actor, Event, Start, Proposal, End, _, Events) :-
-    move_event(Actor, Event, Start, Proposal, End, Events).
+move_outcome(Actor, none, Start, Proposal, End, _, Events) :-
+    ( Start == End, Start \== Proposal -> Events = [rejected(Actor, collision)]
+    ; Events = [] ).
 
 delivered(carried(player), P0, _, P1, _, player) :- entered_base(player, P0, P1).
 delivered(carried(ai), _, A0, _, A1, ai) :- entered_base(ai, A0, A1).
