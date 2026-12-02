@@ -28,11 +28,12 @@
 :- use_module(room_contents,
               [ initial_room_contents/3, room_contents_id/3, room_contents_type/3,
                 ground_relic/2, shuffle_contents/4, update_ground_relic/4,
-                room_fixtures/2, update_fixtures/4
+                room_fixtures/2, update_fixtures/5
               ]).
 :- use_module(config, [game_parameter/2]).
-:- use_module(facilities, [empty_equipment/1]).
+:- use_module(facilities, [empty_equipment/1, forget_equipment/2]).
 :- use_module(round_rules, [resolve_round/5]).
+:- use_module(room_events, [room_event/5]).
 :- use_module(library(random), [random_member/2]).
 
 % The world module commits all changes to the current match together.
@@ -78,13 +79,17 @@ initialize_world :-
 
 randomize_world :-
     findall(position(X, Y), relic_spawn(_, _, X, Y), Candidates),
-    ( live_world(world(_,_,_,_,meta(_,_,Previous))), selectchk(Previous,Candidates,Alternatives) ->
+    ( live_world(world(_,_,_,_,meta(_,_,Opening))), opening_spawn(Opening, Previous),
+      selectchk(Previous,Candidates,Alternatives) ->
         Pool = Alternatives
     ; Pool = Candidates ),
     random_member(Spawn, Pool),
     reset_world(random, Spawn).
 
-% A fixed scenario takes a spawn ID (such as s01) or position(X, Y).
+% Seeded matches start from the full opening pool, independent of prior matches.
+initialize_world(seed(Seed)) :-
+    integer(Seed), !,
+    with_mutex(relic_rush_world, transaction(seeded_opening(Seed))).
 initialize_world(Spawn) :-
     ground(Spawn),
     once(fixed_spawn(Spawn, Position)),
@@ -101,28 +106,62 @@ fixed_spawn(Id, position(X, Y)) :-
     relic_spawn(Id, _, X, Y).
 
 reset_world(Mode, Spawn) :-
+    ( Mode == fixed -> Opening = fixed(Spawn) ; Opening = Spawn ),
+    reset_world(Mode, Spawn, Opening).
+
+reset_world(Mode, Spawn, Opening0) :-
     initial_room_contents(Mode, Spawn, Contents),
     findall(Actor-actor(Position, 0), base(Actor, _, Position), Actors),
     empty_equipment(Equipment),
-    store_world(world(Actors, Contents, 0, running, meta(hidden, Equipment, Spawn))).
+    next_opening(Opening0, Opening),
+    store_world(world(Actors, Contents, 0, running, meta(hidden, Equipment, Opening))).
+
+seeded_opening(Seed) :-
+    getrand(Previous),
+    setup_call_cleanup(set_random(seed(Seed)),
+        ( findall(position(X,Y), relic_spawn(_,_,X,Y), Candidates),
+          random_member(Spawn, Candidates),
+          reset_world(random, Spawn, seeded(Spawn, initial)) ),
+        setrand(Previous)).
+
+opening_spawn(seeded(Spawn,_), Spawn) :- !.
+opening_spawn(fixed(Spawn), Spawn) :- !.
+opening_spawn(Spawn, Spawn).
+
+next_opening(seeded(Spawn,_), seeded(Spawn,Random)) :- !, getrand(Random).
+next_opening(Opening, Opening).
+
+:- meta_predicate with_opening_random(+, 0).
+with_opening_random(seeded(_,Random), Goal) :- !,
+    getrand(Previous),
+    setup_call_cleanup(setrand(Random), Goal, setrand(Previous)).
+with_opening_random(_, Goal) :- call(Goal).
 
 % Moves records From-To pairs for the contents that moved.
 shuffle_room_contents(Moves) :-
     with_mutex(relic_rush_world, transaction(shuffle_live_rooms(Moves))).
 
 shuffle_live_rooms(Moves) :-
-    live_world(world(Actors, Before, Tick, running, Marker)),
+    live_world(world(Actors, Before, Tick, running, meta(Marker,Equipment,Opening))),
+    with_opening_random(Opening, shuffle_current(Actors, Before, Tick, Marker, Equipment, Opening, Moves)).
+
+shuffle_current(Actors, Before, Tick, Marker, Equipment, Opening, Moves) :-
     shuffle_rooms(Actors, Before, After, Moves),
-    store_world(world(Actors, After, Tick, running, Marker)).
+    forget_equipment(Equipment, Clean),
+    next_opening(Opening, Updated),
+    store_world(world(Actors, After, Tick, running, meta(Marker,Clean,Updated))).
 
 shuffle_rooms(Actors, Before, After, Moves) :-
+    eligible_rooms(Actors, EligibleRooms),
+    shuffle_contents(EligibleRooms, Before, After, Moves).
+
+eligible_rooms(Actors, EligibleRooms) :-
     findall(Room,
             ( room(Room, _),
               \+ base(_, Room, _),
               \+ occupied_room(Actors, Room)
             ),
-            EligibleRooms),
-    shuffle_contents(EligibleRooms, Before, After, Moves).
+            EligibleRooms).
 
 occupied_room(Actors, Room) :-
     member(_-actor(position(X, Y), _), Actors),
@@ -133,19 +172,33 @@ apply_round(PlayerAction, AiAction, Events) :-
 
 apply_live_round(PlayerAction, AiAction, Events) :-
     live_world(World), World = world(_, BeforeContents, _, running, meta(_,_,Opening)),
+    with_opening_random(Opening, apply_current_round(World, BeforeContents, Opening,
+                        PlayerAction, AiAction, Events)).
+
+apply_current_round(World, BeforeContents, Opening, PlayerAction, AiAction, Events) :-
     match_snapshot(World, Before),
     resolve_round(Before, PlayerAction, AiAction, After, RoundEvents),
     update_ground_relic(Before.treasure, After.treasure, BeforeContents, WithTreasure),
-    update_fixtures(After.consumed, After.broken, WithTreasure, Contents),
+    update_fixtures(After.consumed, After.broken, After.opened, WithTreasure, Contents),
     ( After.status == running, game_parameter(refresh_interval, Interval),
       0 is After.tick mod Interval ->
-        shuffle_rooms(After.actors, Contents, FinalContents, _),
-        append(RoundEvents, [refreshed], Events)
-    ; FinalContents = Contents, Events = RoundEvents
+        shuffle_rooms(After.actors, Contents, Refreshed, _),
+        forget_equipment(After.equipment, Equipment),
+        append(RoundEvents, [refreshed], RefreshEvents)
+    ; Refreshed = Contents, Equipment = After.equipment, RefreshEvents = RoundEvents
     ),
+    apply_room_event(Opening, After, Refreshed, FinalContents, RefreshEvents, Events),
     treasure_marker(After.treasure, Marker),
+    next_opening(Opening, Updated),
     store_world(world(After.actors, FinalContents, After.tick, After.status,
-                      meta(Marker,After.equipment,Opening))).
+                      meta(Marker,Equipment,Updated))).
+
+apply_room_event(Opening, After, Before, Contents, Events0, Events) :-
+    ( After.status == running, Opening \= fixed(_) ->
+        eligible_rooms(After.actors, Eligible),
+        room_event(After.tick, Eligible, Before, Contents, Event),
+        ( Event == none -> Events = Events0 ; append(Events0, [dungeon_event(Event)], Events) )
+    ; Contents = Before, Events = Events0 ).
 
 treasure_marker(ground(_, Visibility), Visibility).
 treasure_marker(carried(Actor), carried(Actor)).

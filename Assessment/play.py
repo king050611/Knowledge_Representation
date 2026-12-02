@@ -31,6 +31,10 @@ BARRIER = "#e39a62"
 FONT = "Microsoft YaHei UI" if os.name == "nt" else "TkDefaultFont"
 MOVEMENT_KEYS = {"w": "n", "up": "n", "s": "s", "down": "s",
                  "a": "w", "left": "w", "d": "e", "right": "e"}
+POTIONS = {"stun": "眩晕", "reach": "射程", "shield": "护盾", "detection": "洞察",
+           "trap": "陷阱", "unknown": "未知"}
+TACTICAL_CONTROLS = (("q", "guard", "防御"), ("i", "inspect", "鉴定"),
+                     ("c", "open_chest", "开宝箱"), ("t", "teleport", "传送"))
 
 
 class Engine:
@@ -123,18 +127,31 @@ class Board(tk.Canvas):
             x1, y1 = self.point(r, b)
             own = room["base"] == "player"
             enemy = room["base"] == "ai"
-            fill = "#193c40" if own else "#472f39" if enemy else FLOOR
+            room_type = self.state["types"].get(room["id"])
+            stale = room["id"] in self.state.get("stale", ())
+            fill = "#193c40" if own else "#472f39" if enemy else {
+                "item": "#2c3544", "normal": "#282e36"}.get(room_type, "#151a21")
             observed_by_player = room["id"] == self.state["room"]
             observed_by_ai = room["id"] == ai_room
             outline = PLAYER if observed_by_player else RIVAL if observed_by_ai else WALL
             self.create_rectangle(x0, y0, x1, y1, fill=fill, outline=outline, width=2)
+            if room_type or own or enemy:
+                for row in range(1, 5):
+                    seam = y0 + row*(y1-y0)/5
+                    self.create_line(x0+2, seam, x1-2, seam, fill="#20252d")
+                    offset = (.27 if row % 2 else .62)*(x1-x0)
+                    self.create_line(x0+offset, seam, x0+offset, seam+(y1-y0)/5-2, fill="#20252d")
+            elif stale:
+                self.create_rectangle(x0+5, y0+5, x1-5, y1-5, outline=MUTED, dash=(3,5))
             label = "你的基地" if own else "AI 基地" if enemy else room["id"].replace("room", "房间 ")
             self.create_text((x0+x1)/2, y0+18, text=label, fill=TEXT if own or enemy else MUTED,
                              font=(FONT, 10, "bold"))
             type_name = {"item": "道具房", "trap": "陷阱房", "normal": "普通房"}.get(
-                self.state["types"].get(room["id"]))
+                room_type)
             if type_name and not own and not enemy:
                 self.create_text((x0+x1)/2, y0+38, text=type_name, fill=MUTED, font=(FONT, 9))
+            elif stale and not own and not enemy:
+                self.create_text((x0+x1)/2, y0+38, text="情报过期", fill=MUTED, font=(FONT, 9))
         for door in self.board["doors"]:
             d, lo, hi = door["fixed"], door["low"], door["high"]
             begin, end = ((d, lo), (d, hi)) if door["axis"] == "x" else ((lo, d), (hi, d))
@@ -178,6 +195,7 @@ class Board(tk.Canvas):
             self.create_line(x+3, y-3, x+20, y-20, fill=RELIC, width=2, tags=("floor_treasure",))
             self.diamond(x+24, y-24, 8, "floor_treasure")
         else:
+            self.create_oval(x-14, y-14, x+14, y+14, outline="#816738", width=2)
             self.diamond(x, y, 9, "floor_treasure")
 
     def fixture(self, fixture):
@@ -188,10 +206,23 @@ class Board(tk.Canvas):
                              width=2, tags=("barricade",))
             self.create_line(x-size*.6, y+size*.6, x+size*.6, y-size*.6, fill=BARRIER,
                              width=2, tags=("barricade",))
-        else:
+        elif fixture["kind"] == "chest":
+            closed = fixture["state"] == "closed"
+            self.create_rectangle(x-9, y-5, x+9, y+6, fill="#694329", outline="#e6ae66", width=2)
+            self.create_arc(x-9, y-12, x+9, y+1, start=0, extent=180, style=tk.ARC,
+                            outline="#e6ae66" if closed else "#8b745b", width=2)
+            if closed:
+                self.create_rectangle(x-2, y-4, x+2, y+1, fill=RELIC, outline="")
+        elif fixture["kind"] == "portal":
+            color = "#ad92ff" if fixture["state"] == "active" else "#6e677e"
+            self.create_oval(x-9, y-12, x+9, y+12, outline=color, width=3)
+            self.create_oval(x-4, y-7, x+4, y+7, outline=color, width=1)
+        elif fixture["kind"] == "potion":
             self.create_rectangle(x-6, y-7, x+6, y+7, fill="#365070", outline=POTION,
                                   width=2, tags=("potion",))
-            self.create_text(x, y, text="?", fill=TEXT, font=(FONT, 8, "bold"), tags=("potion",))
+            potion = fixture.get("potion", "unknown")
+            label = "?" if potion == "unknown" else POTIONS.get(potion, "?")[0]
+            self.create_text(x, y, text=label, fill=TEXT, font=(FONT, 8, "bold"), tags=("potion",))
 
     def range_rings(self, xy, ranges, color, tag):
         x, y = self.point(*xy)
@@ -226,7 +257,7 @@ class Board(tk.Canvas):
 
 
 class GameWindow:
-    def __init__(self, window, engine, mode="player"):
+    def __init__(self, window, engine, mode="player", seed=None):
         self.window = window
         self.engine = engine
         self.state = None
@@ -234,6 +265,7 @@ class GameWindow:
         self.running = True
         self.max_ticks = None
         self.mode = mode
+        self.seed = seed
         self.held_keys = {}
         self.pending_direction = None
         self.move_timer = None
@@ -262,7 +294,7 @@ class GameWindow:
         self.detail.pack(anchor="w", pady=(4, 10))
         self.label(sidebar, "方向键 / WASD · 上下左右", MUTED, 9).pack(anchor="w")
         self.label(sidebar, "点击地图或金标，朝目标走一步", MUTED, 9).pack(anchor="w")
-        self.label(sidebar, "虚线攻击 · 蓝线拾取（可重合）", MUTED, 9).pack(anchor="w")
+        self.label(sidebar, "虚线攻击 · 蓝圈拾取 · 紫环传送门", MUTED, 9).pack(anchor="w")
         controls = tk.Frame(sidebar, bg=PANEL)
         controls.pack(fill="x", pady=(10, 9))
         self.take_button = self.button(controls, "拾取宝物 E", lambda: self.turn("take"))
@@ -272,14 +304,21 @@ class GameWindow:
         self.wait_button = self.button(controls, "等待 空格", lambda: self.turn("wait"))
         self.action_buttons = (self.take_button, self.attack_button, self.collect_button,
                                self.break_button, self.wait_button)
-        for button in self.action_buttons:
-            button.pack(fill="x", pady=2)
+        self.tactical_buttons = {
+            action: self.button(controls, f"{name} {key.upper()}", lambda action=action: self.turn(action))
+            for key, action, name in TACTICAL_CONTROLS
+        }
+        controls.columnconfigure((0, 1), weight=1)
+        for index, button in enumerate((*self.action_buttons, *self.tactical_buttons.values())):
+            button.grid(row=index//2, column=index%2, sticky="ew", padx=2, pady=2)
         inventory = tk.Frame(sidebar, bg=PANEL)
         inventory.pack(fill="x", pady=(0, 8))
         self.potion_buttons = {}
-        for kind, name in (("stun", "1 全图眩晕"), ("reach", "2 射程")):
+        inventory.columnconfigure((0, 1), weight=1)
+        for index, kind in enumerate(("stun", "reach", "shield", "detection")):
+            name = f"{index+1} {POTIONS[kind]}"
             button = self.button(inventory, name, lambda kind=kind: self.use_potion(kind))
-            button.pack(side="left", expand=True, fill="x", padx=2)
+            button.grid(row=index//2, column=index%2, sticky="ew", padx=2, pady=1)
             self.potion_buttons[kind] = (button, name)
         self.new_button = self.button(sidebar, "重新开局", self.new, primary=True)
         self.new_button.pack(fill="x")
@@ -318,7 +357,10 @@ class GameWindow:
         if not self.busy:
             self.clear_keys()
             self.history.delete(0, tk.END)
-            self.send({"command": "new"})
+            request = {"command": "new"}
+            if self.seed is not None:
+                request["seed"] = self.seed
+            self.send(request)
 
     def turn(self, action):
         if self.state and self.state["status"] == "running" and not self.busy:
@@ -346,11 +388,12 @@ class GameWindow:
                     self.move_timer = self.window.after(55, self.repeat_move)
             return "break"
         actions = {"e": "take", "f": "attack", "g": "take_item", "b": "break", "space": "wait"}
+        actions.update({shortcut: action for shortcut, action, _ in TACTICAL_CONTROLS})
         if key in actions:
             self.turn(actions[key])
             return "break"
-        if key in {"1", "2"}:
-            self.use_potion({"1": "stun", "2": "reach"}[key])
+        if key in {"1", "2", "3", "4"}:
+            self.use_potion(("stun", "reach", "shield", "detection")[int(key)-1])
             return "break"
         if key == "v":
             self.toggle_mode()
@@ -400,6 +443,9 @@ class GameWindow:
         active = self.state is not None and self.state["status"] == "running" and not self.busy
         for button in self.action_buttons:
             button.config(state="normal" if active else "disabled")
+        available = self.state.get("available", ()) if self.state else ()
+        for action, button in self.tactical_buttons.items():
+            button.config(state="normal" if active and action in available else "disabled")
         bag = self.state.get("inventory", []) if self.state else []
         for kind, (button, name) in self.potion_buttons.items():
             count = bag.count(kind)
@@ -413,7 +459,10 @@ class GameWindow:
         self.mode = state.get("mode", self.mode)
         self.board.show(state)
         self.max_ticks = state.get("max_ticks", self.max_ticks)
-        self.tick.config(text=f"Tick {state['tick']} / {self.max_ticks}")
+        remaining = self.max_ticks-state["tick"]
+        refresh = state.get("next_refresh")
+        next_refresh = f" · 刷新 {refresh}" if refresh is not None else ""
+        self.tick.config(text=f"Tick {state['tick']} · 剩余 {remaining}{next_refresh}")
         ranges = state["ranges"]
         self.attack_button.config(text=f"攻击 F · {ranges['attack']:g}")
         self.take_button.config(text=f"拾取宝物 E · {ranges['pickup']:g}")
@@ -429,7 +478,8 @@ class GameWindow:
         self.title.config(text=title)
         coordinates = "，".join(f"{coordinate:.1f}" for coordinate in state["position"])
         effects = []
-        for field, label in (("stun", "眩晕"), ("reach", "射程提升")):
+        for field, label in (("stun", "眩晕"), ("reach", "射程提升"),
+                             ("guard", "防御冷却"), ("shield", "护盾")):
             if state.get(field):
                 effects.append(f"{label} {state[field]}")
         details = [f"{state['room']} · {coordinates}"]
@@ -464,8 +514,17 @@ def ai_summary(ai):
     if trace is None:
         return "\n".join(lines + ["本局尚未行动"])
     purpose = {"search": "搜索", "collect": "取宝", "pursue": "追击", "deliver": "回基地",
-               "stunned": "眩晕", "wait": "等待", "interact": "交互"}[trace["purpose"]]
+               "stunned": "眩晕", "wait": "等待", "interact": "交互", "escape": "脱身",
+               "intercept": "拦截", "supply": "补给", "portal": "传送"}.get(trace["purpose"], trace["purpose"])
     lines.append(f"目标 {purpose} · {trace['goal']}")
+    reason = {"advance_to_goal": "沿路线接近目标", "immediate_delivery": "本轮可进己方基地",
+              "shorter_known_route": "已知传送门能缩短路线", "block_visible_attack": "防御附近的对手",
+              "prepare_to_escape": "使用护盾后撤离", "available_interaction": "当前可直接交互",
+              "identify_local_item": "先鉴定附近药剂", "identify_room_supplies": "鉴定房内补给",
+              "known_safe_item": "拾取已鉴定的补给", "open_local_supply": "取得宝箱补给",
+              "cannot_act": "眩晕中", "no_destination": "没有可选目标"}.get(trace.get("reason"))
+    if reason:
+        lines.append(reason)
     action = trace["action"]
     if action["kind"] == "move":
         x, y = trace["to"]
@@ -473,7 +532,8 @@ def ai_summary(ai):
         lines.append(f"本轮 {move}")
     else:
         name = {"take": "拾取宝物", "attack": "攻击", "take_item": "拾取药剂", "break": "拆挡板",
-                "wait": "等待", "use": "使用药剂"}.get(action["kind"], action["kind"])
+                "wait": "等待", "use": "使用药剂", "guard": "防御", "inspect": "鉴定",
+                "open_chest": "开宝箱", "teleport": "传送"}.get(action["kind"], action["kind"])
         lines.append(f"本轮 {name}")
     if trace["route"]:
         lines.append("路线 " + " → ".join(trace["route"]))
@@ -487,6 +547,14 @@ def event_message(event):
     who = "你" if event.get("actor") == "player" else "AI"
     if kind == "refreshed":
         return "空房发生换位"
+    if kind == "dungeon_event":
+        return "地下城的空房发生变化"
+    if kind == "inspected":
+        return f"{who}鉴定了{POTIONS.get(event['potion'], '未知')}药剂"
+    if kind == "defended":
+        return f"{who}挡下了攻击"
+    if kind in {"guarded", "opened", "teleported"}:
+        return who + {"guarded": "进入防御", "opened": "开启宝箱", "teleported": "通过传送门"}[kind]
     if kind == "picked":
         return f"{who}取得宝物"
     if kind == "dropped":
@@ -500,12 +568,15 @@ def event_message(event):
     if kind == "broke":
         return "挡板已拆除"
     if kind in {"item_taken", "used"}:
-        potion = {"stun": "眩晕药剂", "reach": "射程药剂"}[event["potion"]]
+        potion = POTIONS.get(event["potion"], "未知") + "药剂"
         return who + ("拾取了" if kind == "item_taken" else "使用了") + potion
     return {"wall": "路线受墙体阻挡", "collision": "移动发生冲突", "stunned": "眩晕中",
             "barrier": "挡板阻挡 · 可绕行或用 B 拆除", "no_item": "靠近药剂再拾取",
             "no_barrier": "靠近挡板再拆除", "bag_full": "药剂背包已满",
-            "no_potion": "没有这类药剂",
+            "no_potion": "没有这类药剂", "guard_cooldown": "防御尚在冷却",
+            "no_unknown_item": "附近没有可鉴定药剂", "no_closed_chest": "附近没有未开的宝箱",
+            "no_portal": "附近没有可用传送门", "portal_occupied": "传送落点当前不可用",
+            "portal_blocked": "本轮传送受阻", "portal_carry": "持宝时无法传送",
             "no_relic": "附近没有可拾取的宝物", "no_target": "攻击范围内没有可命中的持宝者"}.get(
                 event.get("reason"), "动作无效")
 
@@ -527,6 +598,7 @@ def main():
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("--swipl", help="Path to the SWI-Prolog executable")
     args.add_argument("--shared", action="store_true", help="Start in the shared view")
+    args.add_argument("--seed", type=int, help="Repeat the same randomized opening and events")
     parsed = args.parse_args()
     window = tk.Tk()
     try:
@@ -536,7 +608,7 @@ def main():
         messagebox.showerror("Relic Rush", str(error), parent=window)
         window.destroy()
         return 1
-    GameWindow(window, engine, "shared" if parsed.shared else "player")
+    GameWindow(window, engine, "shared" if parsed.shared else "player", parsed.seed)
     window.mainloop()
     return 0
 

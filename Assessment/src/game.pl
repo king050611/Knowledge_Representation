@@ -2,9 +2,11 @@
 
 :- use_module(world, [initialize_world/0, initialize_world/1, world_snapshot/1, apply_round/3]).
 :- use_module(world_map, [room/2, passage/3, base/3]).
-:- use_module(knowledge_base, [observe/5, public_events/2]).
-:- use_module(adversary, [new_adversary/1, refresh_adversary/2, adversary_action/7]).
+:- use_module(knowledge_base, [observe/5, public_events/2, invalidate_memory/2, forget_portals/2]).
+:- use_module(adversary, [new_adversary/1, refresh_adversary/2, adversary_feedback/3,
+                         adversary_action/7]).
 :- use_module(player, [player_action/3, text_command/2]).
+:- use_module(facilities, [gear_details/5]).
 :- use_module(library(readutil), [read_line_to_string/2]).
 
 % Session-local controller data. Only the world module writes match state.
@@ -37,8 +39,13 @@ step_match(Command, Session, Next, Events) :-
     public_events(AllEvents, Public),
     append(Feedback, Public, Events),
     ( memberchk(refreshed, AllEvents) ->
-        PreviousPlayer = [], PreviousAi = [], refresh_adversary(Bot0, Bot)
-    ; PreviousPlayer = Session.player, PreviousAi = Session.ai, Bot = Bot0
+        invalidate_memory(Session.player, PreviousPlayer), invalidate_memory(Session.ai, PreviousAi),
+        refresh_adversary(Bot0, Bot)
+    ; memberchk(dungeon_event(portal_activation), AllEvents) ->
+        forget_portals(Session.player, PreviousPlayer), forget_portals(Session.ai, PreviousAi),
+        refresh_adversary(Bot0, Bot)
+    ; PreviousPlayer = Session.player, PreviousAi = Session.ai,
+      adversary_feedback(AllEvents, Bot0, Bot)
     ),
     world_snapshot(After),
     observe(player, After, PreviousPlayer, PlayerMemory, View),
@@ -50,6 +57,7 @@ step_match(Command, Session, Next, Events) :-
                           view:View, ai_view:AiAfter, ai_trace:Trace}).
 
 ai_event(attack, dropped(player)) :- !.
+ai_event(attack, defended(player,_)) :- !.
 ai_event(_, Event) :- compound(Event), arg(1, Event, ai).
 
 map_view(Map) :-
@@ -71,11 +79,15 @@ start :-
     play_console(Session).
 
 commands :-
-    writeln('n/s/e/w | move X Y | take | attack | take_item | use stun/reach | break | wait | look | help | quit').
+    writeln('n/s/e/w | move X Y | take | attack | take_item | use stun/reach/shield/detection | break | guard | inspect | open_chest | teleport | wait | look | help | quit').
 
 show(View) :-
+    View.gear = gear(Bag,Reach,_),
+    gear_details(View.gear, _, Guard, Shield, _),
     format('Tick ~w  ~w  ~w  treasure=~w  enemy=~w  status=~w~n',
-           [View.tick, View.room, View.position, View.treasure, View.enemy, View.status]).
+           [View.tick, View.room, View.position, View.treasure, View.enemy, View.status]),
+    format('inventory=~w  stun=~w  reach=~w  guard=~w  shield=~w~n',
+           [Bag, View.stun, Reach, Guard, Shield]).
 
 play_console(Session) :-
     ( Session.view.status \== running -> true

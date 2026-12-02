@@ -1,19 +1,26 @@
 :- module(relic_rush_adversary,
-          [new_adversary/1, refresh_adversary/2, adversary_action/6, adversary_action/7]).
+          [new_adversary/1, refresh_adversary/2, adversary_feedback/3,
+           adversary_action/6, adversary_action/7]).
 
 :- use_module(config, [game_parameter/2]).
 :- use_module(world_map, [base/3, room/2, room_at/3, room_center/2, passage/3,
                           distance/3, within_sight/3, clear_segment/2, segment_distance/4,
-                          cardinal_target/3]).
+                          cardinal_target/3, on_segment/4]).
 :- use_module(room_contents, [relic_spawn/4]).
 :- use_module(planner, [plan_route/5]).
 :- use_module(facilities, [attack_reach/2, barrier_clear/3]).
+:- use_module(tactics, [choose_tactic/6, interception/2]).
 
 new_adversary(bot([], none)).
 
 % Refresh invalidates the route and observations. Keep the sweep schedule so
 % repeated refreshes cannot send the AI back to its first room every time.
 refresh_adversary(bot(Seen, _), bot(Seen, none)).
+
+adversary_feedback(Events, Before, After) :-
+    ( member(rejected(ai, Reason), Events), memberchk(Reason,[wall,barrier,collision,portal_blocked,portal_occupied]) ->
+        refresh_adversary(Before, After)
+    ; After = Before ).
 
 adversary_action(View, Backend, Bot0, Bot, Action, Engine) :-
     adversary_action(View, Backend, Bot0, Bot, Action, Engine, _).
@@ -24,19 +31,37 @@ adversary_action(View, Backend, Bot0, Bot, Action, Engine, Intent) :-
     Observed = bot(Seen, Cached),
     ( View.stun > 0 ->
         Action = wait, Bot = Observed, plan_engine(Cached, Engine),
-        Intent = intent{purpose:stunned, room:View.room, route:[]}
+        Intent = intent{purpose:stunned, room:View.room, route:[], reason:cannot_act, replanned:false}
     ; immediate_action(View, Action) ->
         Bot = Observed, plan_engine(Cached, Engine),
-        Intent = intent{purpose:interact, room:View.room, route:[]}
+        Intent = intent{purpose:interact, room:View.room, route:[], reason:available_interaction, replanned:false}
     ; destination(View, Seen, Target, Kind) ->
-        next_route(View, Backend, Target, Cached, Plan, Engine, Action, Goal, Steps),
-        Bot = bot(Seen, Plan),
-        Intent = intent{purpose:Kind, room:Goal, route:Steps}
+        select_strategy(View, Backend, Target, Kind, Cached, Plan, Engine, Action, Intent),
+        Bot = bot(Seen, Plan)
     ; View.treasure == unknown, Previous \== [] ->
         adversary_action(View, Backend, bot([],none), Bot, Action, Engine, Intent)
     ; Action = wait, Bot = Observed, plan_engine(Cached, Engine),
-      Intent = intent{purpose:wait, room:View.room, route:[]}
+      Intent = intent{purpose:wait, room:View.room, route:[], reason:no_destination, replanned:false}
     ).
+
+select_strategy(View, Backend, Target, Kind, Cached, Plan, Engine, Action, Intent) :-
+    ( Kind == deliver, delivery_step(View, Target, Action) ->
+        Plan = Cached, plan_engine(Cached, Engine),
+        Intent = intent{purpose:deliver, room:room7, route:[], reason:immediate_delivery, replanned:false}
+    ; choose_tactic(View, Target, Kind, Action, Purpose, Reason) ->
+        Plan = Cached, plan_engine(Cached, Engine),
+        Intent = intent{purpose:Purpose, room:View.room, route:[], reason:Reason, replanned:false}
+    ; next_route(View, Backend, Target, Cached, Plan, Engine, Action, Goal, Steps, Replanned),
+      Intent = intent{purpose:Kind, room:Goal, route:Steps, reason:advance_to_goal,
+                      replanned:Replanned} ).
+
+delivery_step(View, Target, move(To)) :-
+    game_parameter(carry_speed, Speed),
+    cardinal_target(View.position, Target, Axis),
+    distance(View.position, Axis, Distance), Fraction is min(1, Speed/Distance),
+    on_segment(View.position, Axis, Fraction, To),
+    To = position(X,Y), once(room_at(X,Y,room7)), View.room \== room7,
+    clear_segment(View.position, To), barrier_clear(View.fixtures, View.position, To).
 
 remember_room(View, Before, Seen) :-
     ( View.treasure == unknown, \+ memberchk(View.room, Before) -> Seen = [View.room|Before]
@@ -62,14 +87,7 @@ immediate_action(View, use(reach)) :-
     View.treasure == carried(player),
     View.gear = gear(Bag,0,_), memberchk(reach, Bag),
     game_parameter(vision_radius, Radius), within_sight(View.position, View.enemy, Radius), !.
-immediate_action(View, take_item) :-
-    View.treasure == unknown,
-    View.gear = gear(Bag,_,_), length(Bag, Count),
-    game_parameter(inventory_capacity, Max), Count < Max,
-    game_parameter(pickup_radius, Radius),
-    member(fixture(_,item(_),At), View.fixtures),
-    within_sight(View.position, At, Radius), !.
-
+destination(View, _, Target, intercept) :- interception(View, Target), !.
 destination(View, _, Target, pursue) :-
     View.treasure == carried(player), !,
     approach_carrier(View, Target).
@@ -111,15 +129,15 @@ search_rooms(Tick, Rooms) :-
     ; findall(Room, (room(Room, _), \+ base(_, Room, _)), Rooms)
     ).
 
-next_route(View, Backend, Target, Cached, Plan, Engine, Action, Goal, Steps) :-
+next_route(View, Backend, Target, Cached, Plan, Engine, Action, Goal, Steps, Replanned) :-
     Target = position(X, Y), once(room_at(X, Y, Goal)),
     Here = View.room,
     ( Here == Goal ->
-        Steps = [],
+        Steps = [], Replanned = false,
         Plan = Cached, plan_engine(Cached, Engine),
         ( distance(View.position, Target, D), D < 0.01 -> Action = wait
         ; travel_action(View, Target, Action) )
-    ; route_to(Backend, Here, Goal, Cached, Steps, Engine),
+    ; route_to(Backend, Here, Goal, Cached, Steps, Engine, Replanned),
       Plan = route(Goal, Here, Steps, Engine),
       Steps = [Next|_],
       crossing_target(Here, Next, View.position, View.enemy, Waypoint),
@@ -158,9 +176,9 @@ sidestep(View, position(TX,TY), Enemy, Position) :-
     game_parameter(collision_radius, Limit),
     segment_distance(Enemy, View.position, Position, Separation), Separation >= Limit.
 
-route_to(_, Here, Goal, route(Goal, Here, Steps, Engine), Steps, Engine) :- !.
-route_to(_, Here, Goal, route(Goal, _, [Here|Steps], Engine), Steps, Engine) :- !.
-route_to(Backend, Here, Goal, _, Steps, Engine) :- plan_route(Backend, Here, Goal, Steps, Engine).
+route_to(_, Here, Goal, route(Goal, Here, Steps, Engine), Steps, Engine, false) :- !.
+route_to(_, Here, Goal, route(Goal, _, [Here|Steps], Engine), Steps, Engine, false) :- !.
+route_to(Backend, Here, Goal, _, Steps, Engine, true) :- plan_route(Backend, Here, Goal, Steps, Engine).
 
 crossing_target(Here, Next, Position, Enemy, Target) :-
     once(passage(Here, Next, doorway(Axis, Boundary, Low, High))),

@@ -32,10 +32,18 @@ solve_problem(Folder, command(Exe, Prefix), Domain, From, Goal, Route) :-
     setup_call_cleanup(open(Problem, write, Out), write_problem(Out, From, Goal), close(Out)),
     append(Prefix, [Domain, Problem], Args),
     process_create(Exe, Args, [stdout(null), stderr(null), process(Pid)]),
-    process_wait(Pid, Status, [timeout(3)]),
+    get_time(Now), Deadline is Now+3,
+    wait_until(Pid, Deadline, Status),
     exited(Pid, Status),
     read_plan_file(Solution, Actions),
     route_actions(Actions, From, Goal, Route).
+
+% SWI on Unix only accepts zero and infinite process wait timeouts.
+wait_until(Pid, Deadline, Status) :-
+    process_wait(Pid, Current, [timeout(0)]),
+    ( Current \== timeout -> Status = Current
+    ; get_time(Now), Now >= Deadline -> Status = timeout
+    ; sleep(0.02), wait_until(Pid, Deadline, Status) ).
 
 exited(_, exit(0)).
 exited(Pid, timeout) :-

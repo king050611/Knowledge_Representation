@@ -7,6 +7,7 @@
             update_ground_relic/4,
             room_fixtures/2,
             update_fixtures/4,
+            update_fixtures/5,
             shuffle_contents/4
           ]).
 
@@ -117,20 +118,35 @@ project_object(potion(LX,LY,Kind), Id, Left,Top, fixture(item(Id),item(Kind),pos
     X is Left+LX, Y is Top+LY.
 project_object(barricade(LX,LY,State), Id, Left,Top, fixture(barrier(Id),barrier(State),position(X,Y))) :-
     X is Left+LX, Y is Top+LY.
+project_object(object(Id,Kind,LX,LY), _, Left,Top, fixture(Id,Kind,position(X,Y))) :-
+    X is Left+LX, Y is Top+LY.
 
-update_fixtures([], [], Contents, Contents) :- !.
 update_fixtures(Consumed, Broken, Before, After) :-
-    maplist(update_room_objects(Consumed, Broken), Before, After).
+    update_fixtures(Consumed, Broken, [], Before, After).
 
-update_room_objects(Consumed, Broken, Room-contents(Id,Type,Before), Room-contents(Id,Type,After)) :-
+update_fixtures([], [], [], Contents, Contents) :- !.
+update_fixtures(Consumed, Broken, Opened, Before, After) :-
+    maplist(update_room_objects(Consumed, Broken, Opened), Before, After).
+
+update_room_objects(Consumed, Broken, Opened, Room-contents(Id,Type,Before), Room-contents(Id,Type,After)) :-
     exclude(consumed_object(Consumed, Id), Before, Remaining),
-    maplist(break_object(Broken,Id), Remaining, After).
+    maplist(break_object(Broken,Id), Remaining, Updated),
+    maplist(open_object(Opened), Updated, Groups),
+    append(Groups, After).
 
 consumed_object(Consumed, Id, potion(_,_,_)) :- memberchk(item(Id), Consumed).
+consumed_object(Consumed, _, object(Id,item(_),_,_)) :- memberchk(Id, Consumed).
 
 break_object(Broken, Id, barricade(X,Y,active), barricade(X,Y,destroyed)) :-
     memberchk(barrier(Id), Broken), !.
+break_object(Broken, _, object(Id,barrier(active),X,Y), object(Id,barrier(destroyed),X,Y)) :-
+    memberchk(Id, Broken), !.
 break_object(_, _, Object, Object).
+
+open_object(Opened, object(Id,chest(closed,Reward),X,Y),
+            [object(Id,chest(open,Reward),X,Y),object(reward(Id),item(Reward),X,Y)]) :-
+    memberchk(Id, Opened), !.
+open_object(_, Object, [Object]).
 
 % Apply one random cycle to the caller's eligible room IDs.
 shuffle_contents(EligibleRooms, Before, After, Moves) :-

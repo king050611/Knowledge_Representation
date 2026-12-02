@@ -1,26 +1,48 @@
 :- module(relic_rush_facilities,
           [ initial_objects/3, relocate_potion/3, empty_equipment/1, attack_reach/2,
-            barrier_clear/3, stop_at_barrier/4, safe_relic_drop/3, facility_turn/4
+            barrier_clear/3, stop_at_barrier/4, safe_relic_drop/3, facility_turn/4,
+            gear_details/5, forget_equipment/2, defend_hit/5
           ]).
 
 :- use_module(config, [game_parameter/2]).
 :- use_module(world_map, [distance/3, within_sight/3, safe_drop/2, room_at/3, room/2,
                           on_segment/4, segment_distance/4]).
-:- use_module(library(lists), [select/4, numlist/3]).
+:- use_module(library(lists), [numlist/3]).
 :- use_module(library(random), [random_member/2, random_permutation/2]).
 
 initial_objects(Room, Type, Objects) :-
     ( Type == item -> random_member(Potion, [stun, reach]), Items = [potion(none, none, Potion)]
     ; Type == trap -> Items = [potion(none, none, trap)]
     ; Items = [] ),
-    ( memberchk(Room, [room1, room8]) -> Fixtures = [barricade(64, 66, active)|Items]
-    ; Fixtures = Items ),
+    template_features(Room, Features),
+    append(Features, Items, Fixtures),
     relocate_potion(Room, Fixtures, Objects).
 
+template_features(room1, [barricade(64,66,active)]) :- !.
+template_features(room8, [barricade(64,66,active)]) :- !.
+template_features(room3, [object(portal(a),portal(main,active),26,70)]) :- !.
+template_features(room6, [object(portal(b),portal(main,active),74,70)]) :- !.
+template_features(room4, [object(chest(room4),chest(closed,shield),74,74)]) :- !.
+template_features(_, []).
+
 relocate_potion(Room, Objects, Placed) :-
-    ( select(potion(OldX, OldY, Kind), Objects, potion(X, Y, Kind), Placed) ->
-        potion_position(Room, Objects, position(OldX, OldY), position(X, Y))
-    ; Placed = Objects ).
+    relocate_objects(Objects, Room, [], Placed).
+
+relocate_objects([], _, _, []).
+relocate_objects([Object|Rest], Room, Previous, [Placed|Tail]) :-
+    append(Previous, Rest, Reserved),
+    relocate_object(Object, Room, Reserved, Placed),
+    relocate_objects(Rest, Room, [Placed|Previous], Tail).
+
+relocate_object(potion(X,Y,Kind), Room, Reserved, potion(NX,NY,Kind)) :- !,
+    choose_potion_position(Room, Reserved, position(X,Y), position(NX,NY)).
+relocate_object(object(Id,item(Kind),X,Y), Room, Reserved, object(Id,item(Kind),NX,NY)) :- !,
+    choose_potion_position(Room, Reserved, position(X,Y), position(NX,NY)).
+relocate_object(Object, _, _, Object).
+
+choose_potion_position(Room, Reserved, Previous, Position) :-
+    ( potion_position(Room, Reserved, Previous, Candidate) -> Position = Candidate
+    ; Position = Previous ).
 
 potion_position(Room, Objects, Previous, position(X, Y)) :-
     once(room(Room, bounds(Left, Top, Right, Bottom))),
@@ -38,12 +60,44 @@ potion_clearance(barricade(X, Y, active), position(X, Y), Radius) :-
     game_parameter(drop_margin, Margin), exclusion_radius(barrier(active), Margin, Radius).
 potion_clearance(relic(X, Y), position(X, Y), Radius) :-
     game_parameter(drop_margin, Radius).
+potion_clearance(object(_, _, X, Y), position(X, Y), Radius) :-
+    number(X), number(Y), game_parameter(drop_margin, Radius).
+potion_clearance(potion(X,Y,_), position(X,Y), Radius) :-
+    number(X), number(Y), game_parameter(drop_margin, Radius).
 
 empty_equipment([player-gear([],0,none), ai-gear([],0,none)]).
 
 attack_reach(gear(_,Reach,_), Radius) :-
     ( Reach > 0 -> game_parameter(boosted_attack_radius, Radius)
     ; game_parameter(attack_radius, Radius) ).
+
+% Extended equipment stays in the same gear/3 slot as break progress.
+gear_details(gear(_,_,kit(Break,Guard,Shield,Known)), Break, Guard, Shield, Known) :- !.
+gear_details(gear(_,_,Break), Break, 0, 0, []).
+
+gear_status(Break, 0, 0, [], Break) :- !.
+gear_status(Break, Guard, Shield, Known, kit(Break,Guard,Shield,Known)).
+
+forget_equipment(Equipment, Clean) :- maplist(forget_gear, Equipment, Clean).
+forget_gear(Actor-Gear, Actor-gear(Bag,Reach,Updated)) :-
+    Gear = gear(Bag,Reach,_),
+    gear_details(Gear, Break, Guard, Shield, _),
+    gear_status(Break, Guard, Shield, [], Updated).
+
+set_gear_status(Actor, Bag, Reach, Break, Guard, Shield, Known, In, Out) :-
+    gear_status(Break, Guard, Shield, Known, Status),
+    replace_gear(Actor, gear(Bag,Reach,Status), In.equipment, Equipment),
+    Out = In.put(equipment, Equipment).
+
+defend_hit(Target, Before, In, Out, Defense) :-
+    ( memberchk(Target, In.guarding) -> Out = In, Defense = guard
+    ; memberchk(Target-OldGear, Before.equipment), gear_details(OldGear, _, _, Active, _),
+      Active > 0 ->
+        memberchk(Target-Gear, In.equipment), Gear = gear(Bag,Reach,_),
+        gear_details(Gear, Break, Guard, _, Known),
+        set_gear_status(Target, Bag, Reach, Break, Guard, 0, Known, In, Out),
+        Defense = shield
+    ; Out = In, Defense = none ).
 
 barrier_clear(Fixtures, From, To) :-
     game_parameter(barricade_radius, Radius),
@@ -81,12 +135,14 @@ clear_drop(Position, Fixtures) :-
          distance(Position, Center, D), D < Radius ).
 
 exclusion_radius(item(_), Margin, Margin).
+exclusion_radius(chest(_,_), Margin, Margin).
+exclusion_radius(portal(_,_), Margin, Margin).
 exclusion_radius(barrier(active), Margin, Radius) :-
     game_parameter(barricade_radius, Size), Radius is Margin+Size.
 
 facility_turn(Before, Actions, Result, Events) :-
     maplist(decay, Before.equipment, Equipment),
-    Start = effects{equipment:Equipment, consumed:[], broken:[], stuns:[]},
+    Start = effects{equipment:Equipment, consumed:[], broken:[], opened:[], stuns:[], guarding:[]},
     Tick is Before.tick+1,
     ( 1 is Tick mod 2 -> Order = [player,ai] ; Order = [ai,player] ),
     Order = [First,Second],
@@ -94,8 +150,12 @@ facility_turn(Before, Actions, Result, Events) :-
     facility_action(Second, Actions, Before, Middle, Result, SecondEvents),
     append(FirstEvents, SecondEvents, Events).
 
-decay(Actor-gear(Bag,Reach,_), Actor-gear(Bag,Remaining,none)) :-
-    Remaining is max(0, Reach-1).
+decay(Actor-Gear, Actor-gear(Bag,Remaining,Status)) :-
+    Gear = gear(Bag,Reach,_),
+    gear_details(Gear, _, Guard, Shield, Known),
+    Remaining is max(0, Reach-1),
+    GuardLeft is max(0, Guard-1), ShieldLeft is max(0, Shield-1),
+    gear_status(none, GuardLeft, ShieldLeft, Known, Status).
 
 facility_action(Actor, Actions, Before, In, Out, Events) :-
     memberchk(Actor-Action, Actions),
@@ -108,29 +168,55 @@ facility_action(Actor, Actions, Before, In, Out, Events) :-
 facility_command(take_item).
 facility_command(use(_)).
 facility_command(break).
+facility_command(guard).
+facility_command(inspect).
+facility_command(open_chest).
 
 perform(take_item, Actor, Position, Before, In, Out, Events) :-
     game_parameter(pickup_radius, Radius),
     ( nearby_fixture(item(Kind), Position, Radius, Before.fixtures, In.consumed, Id) ->
         collect_item(Kind, Actor, Id, In, Out, Events)
     ; Out = In, Events = [rejected(Actor, no_item)] ).
-perform(use(Kind), Actor, _, Before, In, Out, Events) :-
+perform(use(Kind), Actor, Position, Before, In, Out, Events) :-
     memberchk(Actor-gear(Bag,Reach,Break), In.equipment),
     ( selectchk(Kind, Bag, Rest) ->
         replace_gear(Actor, gear(Rest,Reach,Break), In.equipment, Used),
-        apply_potion(Kind, Actor, Before.actors, In.put(equipment, Used), Out),
+        apply_potion(Kind, Actor, Position, Before, In.put(equipment, Used), Out),
         Events = [used(Actor, Kind)]
     ; Out = In, Events = [rejected(Actor, no_potion)] ).
 perform(break, Actor, Position, Before, In, Out, Events) :-
     game_parameter(barricade_reach, Radius),
     ( nearby_fixture(barrier(active), Position, Radius, Before.fixtures, In.broken, Id) ->
-        memberchk(Actor-gear(_,_,Previous), Before.equipment),
+        memberchk(Actor-OldGear, Before.equipment), gear_details(OldGear, Previous, _, _, _),
         ( Previous == Id -> Out = In.put(broken, [Id|In.broken]), Events = [broke(Actor)]
-        ; memberchk(Actor-gear(Bag,Reach,_), In.equipment),
-          replace_gear(Actor, gear(Bag,Reach,Id), In.equipment, Equipment),
-          Out = In.put(equipment, Equipment), Events = [breaking(Actor)]
+        ; memberchk(Actor-Gear, In.equipment), Gear = gear(Bag,Reach,_),
+          gear_details(Gear, _, Guard, Shield, Known),
+          set_gear_status(Actor, Bag, Reach, Id, Guard, Shield, Known, In, Out),
+          Events = [breaking(Actor)]
         )
     ; Out = In, Events = [rejected(Actor, no_barrier)] ).
+perform(guard, Actor, _, Before, In, Out, Events) :-
+    memberchk(Actor-OldGear, Before.equipment), gear_details(OldGear, _, Cooldown, _, _),
+    ( Cooldown > 0 -> Out = In, Events = [rejected(Actor, guard_cooldown)]
+    ; memberchk(Actor-Gear, In.equipment), Gear = gear(Bag,Reach,_),
+      gear_details(Gear, Break, _, Shield, Known),
+      game_parameter(guard_cooldown, Duration),
+      set_gear_status(Actor, Bag, Reach, Break, Duration, Shield, Known, In, Ready),
+      Out = Ready.put(guarding, [Actor|In.guarding]), Events = [guarded(Actor)] ).
+perform(inspect, Actor, Position, Before, In, Out, Events) :-
+    memberchk(Actor-Gear, In.equipment), Gear = gear(Bag,Reach,_),
+    gear_details(Gear, Break, Guard, Shield, Known),
+    game_parameter(interaction_radius, Radius),
+    append(Known, In.consumed, Unavailable),
+    ( nearby_fixture(item(Kind), Position, Radius, Before.fixtures, Unavailable, Id) ->
+        set_gear_status(Actor, Bag, Reach, Break, Guard, Shield, [Id|Known], In, Out),
+        Events = [inspected(Actor, Kind)]
+    ; Out = In, Events = [rejected(Actor, no_unknown_item)] ).
+perform(open_chest, Actor, Position, Before, In, Out, Events) :-
+    game_parameter(interaction_radius, Radius),
+    ( nearby_fixture(chest(closed,_), Position, Radius, Before.fixtures, In.opened, Id) ->
+        Out = In.put(opened, [Id|In.opened]), Events = [opened(Actor)]
+    ; Out = In, Events = [rejected(Actor, no_closed_chest)] ).
 
 nearby_fixture(Kind, Position, Radius, Fixtures, Unavailable, Id) :-
     findall(D-Candidate,
@@ -152,15 +238,27 @@ collect_item(Kind, Actor, Id, In, Out, Events) :-
         Events = [item_taken(Actor,Kind)]
     ; Out = In, Events = [rejected(Actor, bag_full)] ).
 
-apply_potion(reach, Actor, _, In, Out) :-
+apply_potion(reach, Actor, _, _, In, Out) :-
     memberchk(Actor-gear(Bag,_,Break), In.equipment),
     game_parameter(reach_potion_ticks, Duration),
     replace_gear(Actor, gear(Bag,Duration,Break), In.equipment, Equipment),
     Out = In.put(equipment, Equipment).
-apply_potion(stun, Actor, Actors, In, Out) :-
-    selectchk(Actor-_, Actors, [Target-_]),
+apply_potion(stun, Actor, _, Before, In, Out) :-
+    selectchk(Actor-_, Before.actors, [Target-_]),
     game_parameter(stun_potion_ticks, Duration),
     Out = In.put(stuns, [potion(Target,Duration)|In.stuns]).
+apply_potion(shield, Actor, _, _, In, Out) :-
+    memberchk(Actor-Gear, In.equipment), Gear = gear(Bag,Reach,_),
+    gear_details(Gear, Break, Guard, _, Known), game_parameter(shield_ticks, Duration),
+    set_gear_status(Actor, Bag, Reach, Break, Guard, Duration, Known, In, Out).
+apply_potion(detection, Actor, position(X,Y), Before, In, Out) :-
+    once(room_at(X,Y,Room)),
+    findall(Id, (member(fixture(Id,item(_),position(PX,PY)), Before.fixtures),
+                 room_at(PX,PY,Room), \+ memberchk(Id, In.consumed)), Found),
+    memberchk(Actor-Gear, In.equipment), Gear = gear(Bag,Reach,_),
+    gear_details(Gear, Break, Guard, Shield, Known),
+    append(Found, Known, All), sort(All, Unique),
+    set_gear_status(Actor, Bag, Reach, Break, Guard, Shield, Unique, In, Out).
 
 replace_gear(Actor, Gear, Before, [Actor-Gear|Others]) :-
     selectchk(Actor-_, Before, Others).

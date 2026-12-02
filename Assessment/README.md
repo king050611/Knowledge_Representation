@@ -40,7 +40,7 @@ Get-Command swipl, pyperplan
 python play.py
 ```
 
-窗口打开后自动开局。点击「重新开局」可回到 Tick 0，关闭窗口即可退出。可用 `python play.py --shared` 直接进入双视角。若 `swipl` 不在 PATH，可把 `python play.py --swipl "<swipl.exe 的完整路径>"` 中的占位符换成自己的安装路径，保留引号。
+窗口打开后自动开局。点击「重新开局」可回到 Tick 0，关闭窗口即可退出。可用 `python play.py --shared` 直接进入双视角，或用 `python play.py --shared --seed 42` 重复同一随机开局。若 `swipl` 不在 PATH，可把 `python play.py --swipl "<swipl.exe 的完整路径>"` 中的占位符换成自己的安装路径，保留引号。
 
 **文字版**
 
@@ -80,6 +80,14 @@ swipl -q -s main.pl -g start -t halt
 - 背包可装两瓶真药剂。使用眩晕药剂可给对手增加 12 Tick 眩晕，全图有效。射程药剂使接下来的 3 Tick 攻击范围升到 8，拾取范围仍是 6。眩晕期间无法移动、拾取、攻击、用药或拆挡板，每个行动 Tick 会推进效果倒计时。
 - 活动挡板阻挡移动和攻击。可绕行，也可在离挡板中心 7 单位内且直线无墙时，连续两 Tick 对同一块挡板执行拆除。等待、走动或其他行动会中断进度。
 - 开局随机分配六个非基地房间的内容，其中含 1 组普通房、3 组道具房、2 组陷阱房。两组内容带有预置挡板。对局仍在运行时，每到第 30、60、…、270 Tick 结算后，双方都没站在里面的非基地房间会整体交换内容。地面遗物与挡板保留房内相对坐标，已拆挡板持续保持拆除，未拾取药剂重新选点。已公开的掉落坐标会一起更新，旧房型观察会清空。地图墙、门洞和基地位置固定。
+
+### V2.0 地下城行动
+
+- **防御**（`Q` / `guard`）占一轮，抵挡本轮的普通攻击，随后冷却 3 Tick。护盾药剂（`3` / `use shield`）在接下来的 3 Tick 内挡一次攻击。护盾被消耗后结束，重新使用只刷新时长。陷阱和眩晕药剂照常作用。
+- **鉴定**（`I` / `inspect`）识别 6 单位内最近的未知药剂。洞察药剂（`4` / `use detection`）鉴定当前房间里的药剂。结果只进入执行者的知识，房间刷新后旧鉴定会失效。
+- **开启宝箱**（`C` / `open_chest`）需要在未开的宝箱 6 单位内且直线无墙。成功后掉出一瓶药剂，下一轮可拾取。双方争抢遵循奇数轮玩家、偶数轮 AI 优先。打开状态会随房间内容保留。
+- **传送**（`T` / `teleport`）使用 6 单位内最近的活动入口。配对端点必须活动，出口必须安全且在基地外。持宝可传送，交付仍需合法走进己方基地；行动前遭到有效命中时仍会被打断。
+- 随机和种子对局每 15 Tick 以 40% 概率在无人非基地房检查一次事件，可能出现补给、宝箱或已有传送门的开关状态变化。全局消息只报告地下城发生变化，进房后才能看见具体变化。原有 30 Tick 换位仍然执行。
 
 ## Map Guide — 地图指南
 
@@ -124,10 +132,14 @@ swipl -q -s main.pl -g start -t halt
 | `take` | 无 | 尝试拾取附近的遗物 | 是 | `take` |
 | `attack` | 无 | 攻击射程内且路径畅通的对方持宝者 | 是 | `attack` |
 | `take_item` | 无 | 尝试拾取 6 单位内最近的可达药剂 | 是 | `take_item` |
-| `use` | `stun` 或 `reach` | 使用背包中指定的药剂 | 是 | `use stun`、`use reach` |
+| `use` | `stun`、`reach`、`shield` 或 `detection` | 使用背包中指定的药剂 | 是 | `use shield` |
 | `break` | 无 | 拆除附近的挡板，需要连续两次 | 是 | `break` |
+| `guard` | 无 | 抵挡本轮普通攻击 | 是 | `guard` |
+| `inspect` | 无 | 鉴定附近的未知药剂 | 是 | `inspect` |
+| `open_chest` | 无 | 开附近的未开宝箱 | 是 | `open_chest` |
+| `teleport` | 无 | 从附近活动端点传送一次 | 是 | `teleport` |
 | `wait` | 无 | 原地等待，AI 照常行动 | 是 | `wait` |
-| `look` | 无 | 查看 Tick、房间、坐标、遗物、对方位置和状态 | 否 | `look` |
+| `look` | 无 | 查看 Tick、坐标、遗物、对方位置、背包和效果 | 否 | `look` |
 | `help` | 无 | 显示文字版命令 | 否 | `help` |
 | `quit` | 无 | 离开当前游戏循环 | 否 | `quit` |
 
@@ -143,6 +155,12 @@ swipl -q -s main.pl -g start -t halt
 | `B` / 拆挡板 | 无 | 连续两次拆除同一挡板 | 每次 1 | 等第一轮反馈后再按 `B` |
 | `1` / 全图眩晕 | 无 | 使用一瓶眩晕药剂 | 是 | 持有药剂时按 `1` |
 | `2` / 射程 | 无 | 使用一瓶射程药剂 | 是 | 持有药剂时按 `2` |
+| `3` / 护盾 | 无 | 使用一瓶护盾药剂 | 是 | 持有药剂时按 `3` |
+| `4` / 洞察 | 无 | 鉴定当前房间里的药剂 | 是 | 持有药剂时按 `4` |
+| `Q` / 防御 | 无 | 防御本轮普通攻击 | 是 | 按 `Q` |
+| `I` / 鉴定 | 无 | 鉴定近处的未知药剂 | 是 | 靠近问号图标按 `I` |
+| `C` / 开宝箱 | 无 | 开近处的未开宝箱 | 是 | 靠近棕色宝箱按 `C` |
+| `T` / 传送 | 无 | 通过附近的活动端点传送一次 | 是 | 靠近紫环按 `T` |
 | 空格 / 等待 | 无 | 原地等待 | 是 | 按 Space |
 | `V` / 双视角、玩家视角 | 无 | 切换当前观察视角 | 否 | 按 `V` 查看 AI 路线 |
 | 查看地图与侧栏 | 无 | 地图、状态、药剂数量和事件随对局更新 | 否 | 查看按钮上的 `×0` 或 `×1` |
@@ -153,7 +171,7 @@ swipl -q -s main.pl -g start -t halt
 
 | 命令 | 参数 | 功能 | 是否消耗 Tick | 使用示例 |
 | --- | --- | --- | --- | --- |
-| PowerShell `python play.py` | 可选 `--shared`、`--swipl`；`--help` 显示参数 | 打开桌面版并自动开局 | 否 | `python play.py --shared` |
+| PowerShell `python play.py` | 可选 `--shared`、`--swipl`、`--seed`；`--help` 显示参数 | 打开桌面版并自动开局 | 否 | `python play.py --shared --seed 42` |
 | PowerShell `swipl` | `-q -s main.pl -g start -t halt` | 启动文字版，结束后退出进程。重运行可开新局 | 否 | `swipl -q -s main.pl -g start -t halt` |
 | Prolog `start.` | 无，已加载 `main.pl` | 从 `?-` 进入文字游戏，也可重开 | 否 | `start.` |
 | Prolog `halt.` | 无，在 `?-` 输入 | 退出 Prolog 进程 | 否 | `halt.` |
@@ -173,6 +191,8 @@ swipl -q -s main.pl -g start -t halt
 
 ## AI Behaviour — AI 行为说明
 
+AI 会用剩余时间、距离、可见风险和自身状态选择行动。它会优先争夺可直接拾取的遗物，视情况拦截返程路线、持宝防御、鉴定后取补给、开宝箱或走已知捷径。传送收益只使用自己发现的端点信息。双视角显示实际理由、路线和是否重算；地图的虚线边框标示已经过期的房间情报。
+
 AI 使用自己的观察。开局优先搜候选房，并用门洞数和距离选目标。第一次刷新之后会把其他非基地房间也纳入搜索，并保留扫房进度。它能在本地视野里发现遗物，公开掉落或持宝者坐标也可用于追踪。发现地面遗物后会靠近拾取，玩家持宝时会追击，自己持宝时会回 `room7`。满足条件时也会拿药剂、用药、绕开对手，或拆挡路的挡板。
 
 跨房时，AI 把当前房间、门洞连接和目标房间写成临时 PDDL 问题，用 `pddl/domain.pddl` 调用 Pyperplan，校验路线的每条连接。规划器缺失、执行失败或路线无效时，AI 使用本地最短路线。实际一步一步走门、拾取、攻击和交付都适用与玩家相同的回合规则。
@@ -181,7 +201,7 @@ AI 使用自己的观察。开局优先搜候选房，并用门洞数和距离�
 
 ## Troubleshooting — 常见问题
 
-带 **建议排查** 的步骤依据入口和错误处理代码整理，当前验证环境缺少 SWI-Prolog 和 Pyperplan，完整游戏恢复流程有待实测。
+带 **建议排查** 的步骤依据入口和错误处理代码整理。可先用环境脚本区分依赖或路径问题。
 
 | 现象 | 原因与检查 | 处理方法 |
 | --- | --- | --- |
@@ -198,7 +218,7 @@ AI 使用自己的观察。开局优先搜候选房，并用门洞数和距离�
 
 ## Testing — 测试方法
 
-所有命令从 `Assessment` 执行。三套 Prolog 测试只需要 SWI-Prolog。
+所有命令从 `Assessment` 执行。四套 Prolog 测试只需要 SWI-Prolog。外部规划器实测使用环境脚本。
 
 | 检查范围 | 现有文件或入口 |
 | --- | --- |
@@ -206,12 +226,14 @@ AI 使用自己的观察。开局优先搜候选房，并用门洞数和距离�
 | 架构、入口与 PDDL 路径 | `tests/test_architecture.pl` |
 | 坐标、初始化与世界换位 | `tests/test_world.pl` |
 | 回合、设施、知识观察与 AI 行为 | `tests/test_round.pl`，包含隐蔽遗物、跨房视线和 AI 用药等用例 |
+| 新动作、事件、种子与战术 | `tests/test_v2.pl` |
 
 ```powershell
 swipl -q -s tests/test_architecture.pl -g run_tests -t halt
 swipl -q -s tests/test_world.pl -g run_tests -t halt
 swipl -q -s tests/test_round.pl -g run_tests -t halt
-swipl -q -s tests/test_architecture.pl -s tests/test_world.pl -s tests/test_round.pl -g run_tests -t halt
+swipl -q -s tests/test_v2.pl -g run_tests -t halt
+swipl -q -s tests/test_architecture.pl -s tests/test_world.pl -s tests/test_round.pl -s tests/test_v2.pl -g run_tests -t halt
 ```
 
 可独立检查内置路线。下面的查询应给出从 `room7` 经 `room6` 到 `room5` 的 `local` 路线。
@@ -243,6 +265,8 @@ Assessment/
 │   ├── round_rules.pl      结算双方移动、拾取、攻击和交付
 │   ├── facilities.pl      药剂、挡板和安全掉落位置
 │   ├── knowledge_base.pl  为双方生成各自观察
+│   ├── room_events.pl      选择空房随机事件并生成待提交的内容
+│   ├── tactics.pl          按观察和目标给可选战术评分
 │   ├── adversary.pl       AI 选目标并决定本轮动作
 │   └── planner.pl         PDDL 路线调用、校验和本地后备规划
 ├── pddl/                   游戏规划域和固定开局示例
@@ -256,9 +280,7 @@ Assessment/
 
 ## Current Limitations — 当前限制
 
-- 门洞始终开放。尚无开关门、钥匙、传送门、临场放置挡板、主动丢弃遗物或生命值系统。
-- 文字版只有 `help` 和 `look` 查询。地图、药剂数量、设施标记、双视角和 AI 路线显示由桌面版提供。文字版没有对局内重开命令，输入无效文本会使玩家等待并推进一 Tick。
-- AI 的外部 PDDL 只管房间间连通路径。挡板、对手交会和具体交互由 Prolog 决定。AI 保存已扫房记录，刷新后重新观察并清除缓存路线，但不会立即重扫所有已走过的房间。
-- 外部路线调用使用 `process_wait/3` 的 3 秒超时。按 SWI-Prolog 的接口说明，Unix 上只支持零等待或无限等待，因此在 macOS 或 Linux 上，游戏内调用可能回退到本地路线。可在已装 Pyperplan 的环境用 `python play.py --shared` 开局，走一轮后查看侧栏是否仍显示「本地路径规划」。该平台问题来自源码与接口核对，尚未实机复现。[SWI-Prolog 进程等待文档](https://www.swi-prolog.org/pldoc/doc_for?object=process_wait/3)
-- 环境脚本使用的课程 runner 在规划器以状态码 0 退出、却没有写出 `.soln` 时，会抛出 `pyperplan_failed(0)`。调查此类报错时可单独运行规划器并检查问题文件旁是否生成 `.soln`。该分支由源码确认，尚未运行复现。
-- 当前 Windows 环境用已有的带 Tkinter 的 Python 验证了 Tk 窗口和 `play.py --help`。默认 Python 缺少 Tkinter，且未找到 SWI-Prolog 和 Pyperplan，环境脚本未通过。两种完整界面、实际 Tick 推进、外部规划和 Prolog 测试均待有依赖的环境实测。未在 macOS 或 Linux 上验证。
+- 门洞始终开放。尚无开关门、机关、冲刺、临场放置挡板、主动丢弃遗物或生命值系统。
+- 文字版通过 `help` 和 `look` 查询。地图、设施标记、双视角和 AI 路线显示由桌面版提供。文字版重开需回到入口，输入无效文本会推进一 Tick。
+- 外部 PDDL 和 BFS 都只规划固定门洞；传送、挡板和交互由 Prolog 局部决策处理。刷新会使路线缓存失效，遇到移动阻挡也会重新择路，但局部规则无法保证所有局面都能脱离争抢或堵门。
+- `--seed` 固定随机开局和事件，复现还需使用同一规划后端和行动序列。macOS 和 Linux 的完整运行尚待实测。
