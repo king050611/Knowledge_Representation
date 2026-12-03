@@ -93,7 +93,7 @@ reply(Session, Events, Mode, Response) :-
     coordinates(View.position, Position), coordinates(View.enemy, Enemy),
     treasure(View.treasure, Treasure),
     dict_create(Types, rooms, View.types),
-    View.gear = gear(Bag, Reach, _),
+    View.gear = gear(Bag, Reach),
     game_parameter(refresh_interval, Interval),
     NextRefresh is (View.tick // Interval + 1)*Interval,
     game_parameter(max_ticks, Max), game_parameter(inventory_capacity, Capacity),
@@ -202,7 +202,6 @@ fixture_json(fixture(_,Kind,At), Json) :-
     coordinates(At, XY), fixture_fields(Kind, Fields), Json = Fields.put(position, XY).
 
 fixture_fields(item(Type), _{kind:potion, potion:Type}) :- !.
-fixture_fields(barrier(active), _{kind:barrier, radius:Radius}) :- !, game_parameter(barricade_radius, Radius).
 fixture_fields(chest(State), _{kind:chest, state:State}) :- !.
 fixture_fields(portal(_,State), _{kind:portal, state:State}) :- !.
 fixture_fields(coin, _{kind:coin}) :- !.
@@ -214,7 +213,7 @@ event_json(Event, Message) :-
 known_event_json(Kind, _{kind:Kind}) :- memberchk(Kind, [dungeon_event,refreshed]).
 known_event_json(Event, _{kind:Kind, actor:Actor}) :-
     compound(Event), compound_name_arguments(Event, Kind, [Actor]),
-    memberchk(Kind, [opened,teleported,dropped,picked,won,trapped,breaking,broke]).
+    memberchk(Kind, [opened,teleported,dropped,picked,won,trapped]).
 known_event_json(rejected(Actor, Reason), _{kind:rejected, actor:Actor, reason:Reason}).
 known_event_json(coin_taken(Actor,Amount), _{kind:coin_taken, actor:Actor, amount:Amount}).
 known_event_json(bought(Actor,Product), _{kind:bought, actor:Actor, product:Product}).

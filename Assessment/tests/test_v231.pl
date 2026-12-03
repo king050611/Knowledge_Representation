@@ -18,17 +18,16 @@ test(attack_bounds_and_pickup_are_independent) :-
                                       15-3-ready,15.01-3-attack_out_of_range]),
            ( X is 50+Gap,
              St = State.put(_{actors:[player-actor(position(50,50),0),ai-actor(position(X,50),0)],
-                              equipment:[player-gear([],Reach,none),ai-gear([],0,none)]}),
+                              equipment:[player-gear([],Reach),ai-gear([],0)]}),
              attack_status(player,St,ai,_,Expected) )),
-    assertion(game_parameter(pickup_radius,10)).
+    game_parameter(interaction_radius, Interaction), game_parameter(attack_radius, Attack),
+    assertion(Attack =:= Interaction * 0.5),
+    assertion(game_parameter(pickup_radius,10)), assertion(game_parameter(trade_range,10)).
 
-test(attack_distinguishes_wall_barrier_carry_and_stun) :-
+test(attack_distinguishes_wall_carry_and_stun) :-
     classic_state([],carried(ai),State),
     Walls = State.put(actors,[player-actor(position(98,72),0),ai-actor(position(102,72),0)]),
     attack_status(player,Walls,ai,_,attack_wall),
-    Barrier = fixture(barrier(sample),barrier(active),position(52,54)),
-    Close = [player-actor(position(50,50),0),ai-actor(position(55,50),0)],
-    attack_status(player,State.put(_{fixtures:[Barrier],actors:Close}),ai,_,attack_blocked),
     attack_status(player,State.put(treasure,ground(position(52,50),hidden)),_,_,no_target),
     Stunned = State.put(actors,[player-actor(position(50,50),1),ai-actor(position(60,50),0)]),
     attack_status(player,Stunned,_,_,stunned).
@@ -74,26 +73,16 @@ test(exact_coin_and_chest_choices_use_distinct_ids, [cleanup(initialize_world)])
     resolve_round(State,open_chest(chest(a)),wait,Opened,[opened(player)]),
     assertion(Opened.opened == [chest(a)]).
 
-test(selected_portal_and_barrier_keep_their_source_identity) :-
+test(selected_portal_keeps_its_source_identity) :-
     Fixtures = [fixture(portal(a),portal(first,active),position(48,50)),
                 fixture(portal(b),portal(second,active),position(52,50)),
                 fixture(portal(c),portal(first,active),position(140,250)),
-                fixture(portal(d),portal(second,active),position(240,250)),
-                fixture(barrier(a),barrier(active),position(50,55)),
-                fixture(barrier(b),barrier(active),position(55,50)),
-                fixture(barrier(far),barrier(active),position(61,50))],
+                fixture(portal(d),portal(second,active),position(240,250))],
     classic_state(Fixtures,ground(position(150,250),hidden),State),
     observe(player,State,[],_,View), interaction_options(View,Options),
     assertion(memberchk(option(teleport(portal(b)),portal,position(52,50),ready,false,none),Options)),
-    assertion(memberchk(option(break(barrier(b)),barrier,position(55,50),ready,false,none),Options)),
-    assertion(\+ memberchk(option(break(barrier(far)),_,_,_,_,_),Options)),
-    resolve_round(State,break(barrier(far)),wait,_,[rejected(player,no_barrier)]),
     resolve_round(State,teleport(portal(b)),wait,Teleported,[teleported(player)]),
-    assertion(memberchk(player-actor(position(240,250),0),Teleported.actors)),
-    resolve_round(State,break(barrier(b)),wait,First,[breaking(player)]),
-    resolve_round(First.put(fixtures,Fixtures),break(barrier(b)),wait,Last,[broke(player)]),
-    assertion(Last.broken == [barrier(b)]).
-
+    assertion(memberchk(player-actor(position(240,250),0),Teleported.actors)).
 test(trade_requires_confirmation_and_uses_current_eligibility, [cleanup(initialize_world)]) :-
     start_match(none,dungeon(seed(42)),_), world_snapshot(Initial),
     npc(merchant,_,Merchant), Merchant = position(X,Y), NearX is X-10, FarX is X-11,
@@ -151,10 +140,22 @@ test(console_shortcuts_distinguish_interaction_and_east) :-
     once(text_command("e", interact)), once(text_command("interact", interact)),
     once(text_command("east", direction(e))), assertion(\+ text_command("guard",_)).
 
+test(retired_command_has_no_action_or_fixture, [cleanup(initialize_world)]) :-
+    assertion(\+ text_command("break", break)),
+    relic_rush_ui_bridge:request_json('{"command":"new","profile":"classic","seed":42}',none,none,Session,_),
+    world_snapshot(State),
+    forall(member(fixture(_,Kind,_),State.fixtures),
+           assertion(memberchk(Kind,[item(_),chest(_,_),portal(_,_),coin]))),
+    relic_rush_ui_bridge:request_json('{"command":"turn","action":"break"}',none,Session,_,Json),
+    atom_json_dict(Json,Reply,[value_string_as(atom)]),
+    assertion(Reply.ok == true),
+    assertion(memberchk(_{kind:rejected,actor:player,reason:invalid_command},Reply.events)),
+    world_snapshot(After), assertion(After.tick == 1).
+
 classic_state(Fixtures,Treasure,State) :-
     findall(Room-normal,relic_rush_map:room(Room,_),Types),
     State = state{tick:0,status:running,types:Types,fixtures:Fixtures,treasure:Treasure,
                   actors:[player-actor(position(50,50),0),ai-actor(position(60,50),0)],
-                  equipment:[player-gear([],0,none),ai-gear([],0,none)]}.
+                  equipment:[player-gear([],0),ai-gear([],0)]}.
 
 :- end_tests(v231).

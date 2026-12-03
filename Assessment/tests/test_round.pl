@@ -10,8 +10,13 @@
 
 :- begin_tests(round).
 
-test(crossing_a_wall_is_blocked_even_with_legal_endpoints, [fail]) :-
-    clear_segment(position(95, 80), position(105, 80)).
+test(crossing_a_wall_is_blocked_even_with_legal_endpoints) :-
+    Player = position(95,80), Ai = position(105,80),
+    assertion(\+ clear_segment(Player,Ai)),
+    fixture(0,Player,Ai,ground(position(150,250),hidden),Before),
+    resolve_round(Before, move(Ai), move(Player), After, Events),
+    assertion(Events == [rejected(player,wall),rejected(ai,wall)]),
+    assertion(After.actors == Before.actors).
 
 test(open_door_accepts_the_crossing) :-
     clear_segment(position(95, 250), position(105, 250)).
@@ -62,7 +67,7 @@ test(pickup_feedback_matches_the_round_at_and_beyond_the_limit) :-
 test(reach_boost_leaves_potion_pickup_at_ten) :-
     Treasure = ground(position(170,50),hidden),
     Potion = fixture(item(room4),item(stun),position(150,50)),
-    Gear = [player-gear([],3,none),ai-gear([],0,none)],
+    Gear = [player-gear([],3),ai-gear([],0)],
     fixture(0,position(139,50),position(250,150),Treasure,Far),
     resolve_round(Far.put(_{fixtures:[Potion],equipment:Gear}),take_item,wait,Outside,
                   [rejected(player,no_item)]),
@@ -91,7 +96,7 @@ test(hidden_relic_and_rival_are_not_exposed_at_spawn) :-
 test(entering_reveals_distant_objects_in_that_room_to_each_actor) :-
     fixture(0,position(102,250),position(198,250),ground(position(150,270),hidden),Before),
     Fixtures = [fixture(item(room5),item(trap),position(144,225)),
-                fixture(barrier(room5),barrier(active),position(172,275)),
+                fixture(chest(room5),chest(closed,reach),position(172,275)),
                 fixture(item(room4),item(stun),position(150,50))],
     State = Before.put(_{types:[room5-trap], fixtures:Fixtures}),
     observe(player, State, [], _, Player), observe(ai, State, [], _, Ai),
@@ -99,7 +104,7 @@ test(entering_reveals_distant_objects_in_that_room_to_each_actor) :-
     assertion(Player.treasure == ground(position(150,270),seen)),
     assertion(Ai.treasure == Player.treasure),
     assertion(Player.fixtures == [fixture(unknown,item(unknown),position(144,225)),
-                                   fixture(unknown,barrier(active),position(172,275))]),
+                                   fixture(unknown,chest(closed),position(172,275))]),
     assertion(Ai.fixtures == Player.fixtures), assertion(Player.types == [room5-item]).
 
 test(room_vision_does_not_increase_attack_range) :-
@@ -143,30 +148,39 @@ test(real_potions_and_traps_share_one_appearance_then_resolve_differently) :-
     assertion(memberchk(fixture(unknown,item(unknown),PotionAt),ItemView.fixtures)),
     apply_round(take_item, wait, [item_taken(player,Potion)]),
     assertion(memberchk(Potion,[stun,reach])),
-    world_snapshot(InBag), assertion(memberchk(player-gear([Potion],0,none),InBag.equipment)),
+    world_snapshot(InBag), assertion(memberchk(player-gear([Potion],0),InBag.equipment)),
     assertion(\+ memberchk(fixture(item(room1),_,_),InBag.fixtures)),
     arrange_in_world([player-actor(TrapAt,0),ai-actor(position(250,150),0)], 1, hidden),
     world_snapshot(TrapState), observe(player, TrapState, [], _, TrapView),
     assertion(memberchk(room3-item,TrapView.types)),
     assertion(memberchk(fixture(unknown,item(unknown),TrapAt),TrapView.fixtures)),
     apply_round(take_item, wait, [trapped(player)]),
-    world_snapshot(Triggered), assertion(memberchk(player-actor(TrapAt,2),Triggered.actors)),
+    world_snapshot(Triggered), assertion(memberchk(player-actor(TrapAt,6),Triggered.actors)),
     assertion(\+ memberchk(fixture(item(room3),_,_),Triggered.fixtures)).
 
-test(active_barrier_is_visible_blocks_movement_and_breaks_after_two_actions) :-
+test(trap_blocks_the_next_six_ticks_for_each_actor, [forall(member(Role,[player,ai]))]) :-
     initialize_world(s02),
-    arrange_in_world([player-actor(position(64,60),0),ai-actor(position(250,150),0)], 0, hidden),
-    world_snapshot(Before), observe(player, Before, [], _, View),
-    assertion(memberchk(fixture(unknown,barrier(active),position(64,66)),View.fixtures)),
-    apply_round(move(position(64,70)), wait, [rejected(player,barrier)]),
-    world_snapshot(Blocked), memberchk(player-actor(position(_,Y),_),Blocked.actors), assertion(Y < 62),
-    apply_round(break,wait,[breaking(player)]),
-    apply_round(wait,wait,[]),
-    apply_round(break,wait,[breaking(player)]),
-    apply_round(break,wait,[broke(player)]),
-    world_snapshot(Broken), assertion(memberchk(fixture(barrier(room1),barrier(destroyed),position(64,66)),Broken.fixtures)),
-    apply_round(move(position(64,70)),wait,[]),
-    world_snapshot(After), assertion(memberchk(player-actor(position(64,70),0),After.actors)).
+    world_snapshot(Opening),
+    memberchk(fixture(Id,item(trap),At), Opening.fixtures),
+    selectchk(Role-_, Opening.actors, [Other-Actor]),
+    arrange_in_world([Role-actor(At,0),Other-Actor], 0, hidden),
+    actor_round(Role, take_item(Id), [trapped(Role)]),
+    world_snapshot(Triggered),
+    assertion(\+ memberchk(fixture(Id,_,_), Triggered.fixtures)),
+    assertion(memberchk(Role-actor(At,6), Triggered.actors)),
+    At = position(X,Y), MoveX is X+1,
+    forall(between(1,6,Elapsed),
+           ( actor_round(Role, move(position(MoveX,Y)), [rejected(Role,stunned)]),
+             world_snapshot(After), observe(Role, After, [], _, View),
+             Expected is 6-Elapsed, assertion(View.stun == Expected),
+             assertion(View.position == At) )),
+    actor_round(Role, move(position(MoveX,Y)), []),
+    world_snapshot(Recovered),
+    assertion(memberchk(Role-actor(position(MoveX,Y),0), Recovered.actors)),
+    actor_round(Role, take_item(Id), [rejected(Role,no_item)]).
+
+actor_round(player, Action, Events) :- apply_round(Action, wait, Events).
+actor_round(ai, Action, Events) :- apply_round(wait, Action, Events).
 
 test(diagonal_keyboard_direction_is_rejected, [fail]) :-
     player_action(direction(se), position(50,150), _).
@@ -200,7 +214,7 @@ test(ordinary_attack_reaches_five_units) :-
 
 test(reach_potion_extends_attack_for_exactly_three_turns) :-
     fixture(0,position(135,250),position(150,250),carried(ai),State),
-    Before = State.put(equipment,[player-gear([reach],0,none),ai-gear([],0,none)]),
+    Before = State.put(equipment,[player-gear([reach],0),ai-gear([],0)]),
     resolve_round(Before,attack,wait,_,[rejected(player,attack_out_of_range)]),
     resolve_round(Before,use(reach),wait,Boosted,[used(player,reach)]),
     resolve_round(Boosted.put(fixtures,[]),wait,wait,Second,[]),
@@ -213,13 +227,13 @@ test(reach_potion_extends_attack_for_exactly_three_turns) :-
 test(stun_potion_applies_to_the_next_twelve_ticks) :-
     initialize_world(s02),
     Actors = [player-actor(position(143,250),0),ai-actor(position(150,250),0)],
-    Gear = [player-gear([stun],0,none),ai-gear([],0,none)],
+    Gear = [player-gear([stun],0),ai-gear([],0)],
     arrange_in_world(Actors, 0, carried(ai), Gear),
     apply_round(use(stun),move(position(155,250)),[used(player,stun)]),
     world_snapshot(Stunned),
     assertion(Stunned.treasure == carried(ai)),
     assertion(memberchk(ai-actor(position(155,250),12),Stunned.actors)),
-    assertion(memberchk(player-gear([],0,none),Stunned.equipment)),
+    assertion(memberchk(player-gear([],0),Stunned.equipment)),
     forall(between(1,12,_), apply_round(wait,move(position(160,250)),[rejected(ai,stunned)])),
     world_snapshot(Recovered), assertion(memberchk(ai-actor(position(155,250),0),Recovered.actors)),
     apply_round(wait,move(position(160,250)),[]),
@@ -229,16 +243,16 @@ test(stun_potion_reaches_an_unseen_opponent_across_the_map) :-
     start_match(none,s02,Session),
     assertion(Session.view.enemy == none),
     Actors = [player-actor(position(50,150),0),ai-actor(position(250,150),0)],
-    Gear = [player-gear([stun],0,none),ai-gear([],0,none)],
+    Gear = [player-gear([stun],0),ai-gear([],0)],
     arrange_in_world(Actors, 0, hidden, Gear),
     play_turn(use(stun),Session,Next,[used(player,stun)]),
     assertion(Next.view.enemy == none),
     assertion(Next.ai_view.stun == 12),
-    assertion(Next.view.gear == gear([],0,none)).
+    assertion(Next.view.gear == gear([],0)).
 
 test(stun_potion_and_attack_add_to_the_remaining_time_in_either_order) :-
     fixture(0,position(145,250),position(150,250),carried(ai),State),
-    Gear = [player-gear([stun],0,none),ai-gear([],0,none)],
+    Gear = [player-gear([stun],0),ai-gear([],0)],
     Before = State.put(equipment,Gear),
     resolve_round(Before,use(stun),wait,Dosed,[used(player,stun)]),
     resolve_round(Dosed.put(fixtures,[]),attack,wait,AfterAttack,[dropped(ai)]),
@@ -250,7 +264,7 @@ test(stun_potion_and_attack_add_to_the_remaining_time_in_either_order) :-
 test(ai_uses_a_stun_potion_when_the_carrier_is_across_the_map) :-
     start_match(none,s02,Session),
     Actors = [player-actor(position(50,98),0),ai-actor(position(250,250),0)],
-    Gear = [player-gear([],0,none),ai-gear([stun],0,none)],
+    Gear = [player-gear([],0),ai-gear([stun],0)],
     arrange_in_world(Actors, 0, carried(player), Gear),
     play_turn(wait,Session,Next,[used(ai,stun)]),
     assertion(Next.ai_trace.action == use(stun)), assertion(Next.view.stun == 12).

@@ -11,8 +11,40 @@ import shutil
 import subprocess
 import sys
 from threading import Thread
-import tkinter as tk
-from tkinter import messagebox
+
+
+def launch_with_tk():
+    configured = os.environ.get("RELIC_RUSH_PYTHON")
+    candidates = [Path(configured)] if configured else []
+    if os.name == "nt" and (conda := shutil.which("conda")):
+        candidates.extend(
+            parent / "python.exe" for parent in Path(conda).resolve().parents
+            if (parent / "conda-meta").is_dir()
+        )
+    current = Path(sys.executable).resolve()
+    for candidate in candidates:
+        if not candidate.is_file() or candidate.resolve() == current:
+            continue
+        try:
+            probe = subprocess.run([str(candidate), "-c", "import tkinter"],
+                                   capture_output=True, timeout=8,
+                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        if probe.returncode == 0:
+            return subprocess.call([str(candidate), str(Path(__file__).resolve()), *sys.argv[1:]])
+    print("当前 Python 缺少 Tkinter。请使用带 Tcl/Tk 的 Python，"
+          "或将 RELIC_RUSH_PYTHON 设为可用的 python.exe 路径。", file=sys.stderr)
+    return 1
+
+
+try:
+    import tkinter as tk
+    from tkinter import messagebox
+except ImportError:
+    if __name__ != "__main__":
+        raise
+    raise SystemExit(launch_with_tk())
 
 
 ROOT = Path(__file__).resolve().parent
@@ -27,16 +59,16 @@ RIVAL = "#ff8c86"
 RELIC = "#ffcf6e"
 POTION = "#9bc7ff"
 PICKUP_RANGE = "#86dcff"
-BARRIER = "#e39a62"
 FONT = "Microsoft YaHei UI" if os.name == "nt" else "TkDefaultFont"
 MOVEMENT_KEYS = {"w": "n", "up": "n", "s": "s", "down": "s",
                  "a": "w", "left": "w", "d": "e", "right": "e"}
 POTIONS = {"stun": "眩晕", "reach": "射程", "unknown": "未知"}
 ACTION_KEYS = {"f": "attack", "space": "wait"}
-ACTION_NAMES = {"take": "拾取宝物", "attack": "攻击", "take_item": "拾取药剂", "break": "拆挡板",
+ACTION_NAMES = {"take": "拾取宝物", "attack": "攻击", "take_item": "拾取药剂",
                 "wait": "等待", "use": "使用药剂", "open_chest": "开启宝箱",
                 "teleport": "使用传送门", "buy": "购买", "take_coin": "拾取金币", "private": "私人行动"}
 POTION_KEYS = {"1": "stun", "2": "reach"}
+MAP_LABELS = {"dungeon": "地下城 · 18 房", "classic": "经典图 · 8 房"}
 
 
 class Engine:
@@ -213,13 +245,7 @@ class Board(tk.Canvas):
 
     def fixture(self, fixture):
         x, y = self.point(*fixture["position"])
-        if fixture["kind"] == "barrier":
-            size = max(8, fixture["radius"]*self.scale)
-            self.create_oval(x-size, y-size, x+size, y+size, fill="#60402f", outline=BARRIER,
-                             width=2, tags=("barricade",))
-            self.create_line(x-size*.6, y+size*.6, x+size*.6, y-size*.6, fill=BARRIER,
-                             width=2, tags=("barricade",))
-        elif fixture["kind"] == "chest":
+        if fixture["kind"] == "chest":
             closed = fixture["state"] == "closed"
             self.create_rectangle(x-9, y-5, x+9, y+6, fill="#694329", outline="#e6ae66", width=2)
             self.create_arc(x-9, y-12, x+9, y+1, start=0, extent=180, style=tk.ARC,
@@ -281,7 +307,7 @@ class GameWindow:
         self.max_ticks = None
         self.mode = mode
         self.seed = seed
-        self.profile = profile
+        self.map_choice = tk.StringVar(window, value=MAP_LABELS[profile])
         self.held_keys = {}
         self.pending_direction = None
         self.move_timer = None
@@ -299,13 +325,36 @@ class GameWindow:
         self.tick.pack(side="right")
         self.mode_button = self.button(header, "双视角 V", self.toggle_mode)
         self.mode_button.pack(side="right", padx=(0, 16), ipadx=8)
+        self.profile_menu = tk.OptionMenu(header, self.map_choice, *MAP_LABELS.values())
+        self.profile_menu.config(bg=PANEL, fg=TEXT, relief="flat", highlightthickness=0,
+                                 activebackground=FLOOR, activeforeground=TEXT, font=(FONT, 10))
+        self.profile_menu.pack(side="left", padx=(12, 4))
+        self.label(header, "下局地图", MUTED, 9).pack(side="left")
         main = tk.Frame(window, bg=BACKGROUND)
         main.pack(fill="both", expand=True, padx=15, pady=(8, 15))
         self.board = Board(main, self.go_to)
         self.board.pack(side="left", fill="both", expand=True)
-        sidebar = tk.Frame(main, bg=PANEL, width=234, padx=14, pady=15)
-        sidebar.pack(side="right", fill="y", padx=(6, 0))
-        sidebar.pack_propagate(False)
+        sidebar_panel = tk.Frame(main, bg=PANEL)
+        sidebar_panel.pack(side="right", fill="y", padx=(6, 0))
+        footer = tk.Frame(sidebar_panel, bg=PANEL, padx=8, pady=8)
+        footer.pack(side="bottom", fill="x")
+        self.new_button = self.button(footer, "重新开局", self.new, primary=True)
+        self.new_button.pack(side="left", fill="x", expand=True, padx=(0, 4))
+        self.interact_button = self.button(footer, "交互 E", self.interact)
+        self.interact_button.pack(side="right", fill="x", expand=True, padx=(4, 0))
+
+        self.sidebar_scroll = tk.Canvas(sidebar_panel, bg=PANEL, width=234, height=1,
+                                        highlightthickness=0, yscrollincrement=16)
+        scrollbar = tk.Scrollbar(sidebar_panel, orient="vertical", command=self.sidebar_scroll.yview)
+        self.sidebar_scroll.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        self.sidebar_scroll.pack(side="left", fill="both", expand=True)
+        sidebar = tk.Frame(self.sidebar_scroll, bg=PANEL, padx=12, pady=12)
+        sidebar_item = self.sidebar_scroll.create_window(0, 0, anchor="nw", window=sidebar)
+        sidebar.bind("<Configure>", lambda _: self.sidebar_scroll.configure(
+            scrollregion=self.sidebar_scroll.bbox("all")))
+        self.sidebar_scroll.bind("<Configure>", lambda event: self.sidebar_scroll.itemconfigure(
+            sidebar_item, width=event.width))
         self.title = self.label(sidebar, "寻找宝物", TEXT, 15, True)
         self.title.pack(anchor="w")
         self.detail = self.label(sidebar, "", MUTED)
@@ -315,13 +364,12 @@ class GameWindow:
         self.label(sidebar, "虚线攻击 · 蓝圈拾取 · 紫环传送门", MUTED, 9).pack(anchor="w")
         controls = tk.Frame(sidebar, bg=PANEL)
         controls.pack(fill="x", pady=(10, 9))
-        self.interact_button = self.button(controls, "交互 E", self.interact)
         self.attack_button = self.action_button(controls, "attack", "攻击 F")
         self.wait_button = self.action_button(controls, "wait", "等待 空格")
         self.action_buttons = (self.interact_button, self.attack_button, self.wait_button)
         controls.columnconfigure((0, 1), weight=1)
-        for index, button in enumerate(self.action_buttons):
-            button.grid(row=index//2, column=index%2, sticky="ew", padx=2, pady=2)
+        for index, button in enumerate((self.attack_button, self.wait_button)):
+            button.grid(row=0, column=index, sticky="ew", padx=2, pady=2)
         inventory = tk.Frame(sidebar, bg=PANEL)
         inventory.pack(fill="x", pady=(0, 8))
         self.potion_buttons = {}
@@ -331,18 +379,18 @@ class GameWindow:
             button = self.button(inventory, name, lambda kind=kind: self.use_potion(kind))
             button.grid(row=index//2, column=index%2, sticky="ew", padx=2, pady=1)
             self.potion_buttons[kind] = (button, name)
-        self.new_button = self.button(sidebar, "重新开局", self.new, primary=True)
-        self.new_button.pack(fill="x")
         self.engine_label = self.label(sidebar, "", MUTED, 10)
         self.engine_label.pack(anchor="w", pady=(12, 8))
         self.ai_detail = self.label(sidebar, "", RIVAL, 9)
         self.ai_detail.config(justify="left", wraplength=204)
         self.history = tk.Listbox(sidebar, bg=PANEL, fg=TEXT, borderwidth=0,
-                                  highlightthickness=0, font=(FONT, 9), activestyle="none")
+                                  highlightthickness=0, font=(FONT, 9), activestyle="none", height=5)
         self.history.pack(fill="both", expand=True)
         window.bind("<KeyPress>", self.on_key)
         window.bind("<KeyRelease>", self.on_key_release)
         window.bind("<FocusOut>", self.clear_keys)
+        for event in ("<MouseWheel>", "<Button-4>", "<Button-5>"):
+            window.bind(event, self.scroll_sidebar)
         window.protocol("WM_DELETE_WINDOW", self.close)
         window.after(30, self.poll)
         self.new()
@@ -367,11 +415,20 @@ class GameWindow:
     def action_button(self, parent, action, name):
         return self.button(parent, name, lambda: self.turn(action))
 
+    def scroll_sidebar(self, event):
+        canvas = str(self.sidebar_scroll)
+        widget = str(event.widget)
+        if widget == canvas or widget.startswith(canvas + "."):
+            upward = event.num == 4 or event.delta > 0
+            self.sidebar_scroll.yview_scroll(-1 if upward else 1, "units")
+            return "break"
+
     def new(self):
         if not self.busy and self.interaction_menu is None:
             self.clear_keys()
             self.history.delete(0, tk.END)
-            request = {"command": "new", "profile": self.profile}
+            profile = next(key for key, label in MAP_LABELS.items() if label == self.map_choice.get())
+            request = {"command": "new", "profile": profile}
             if self.seed is not None:
                 request["seed"] = self.seed
             self.send(request)
@@ -554,6 +611,7 @@ class GameWindow:
             count = bag.count(kind)
             button.config(text=f"{name} ×{count}", state="normal" if active and count else "disabled")
         self.new_button.config(state="disabled" if self.busy else "normal")
+        self.profile_menu.config(state="disabled" if self.busy else "normal")
         self.mode_button.config(state="disabled" if self.busy or self.state is None else "normal",
                                 text="玩家视角 V" if self.mode == "shared" else "双视角 V")
 
@@ -561,6 +619,8 @@ class GameWindow:
         self.state = state
         self.mode = state.get("mode", self.mode)
         self.board.show(state)
+        if "map" in state:
+            self.window.title(f"Relic Rush · {MAP_LABELS[state['map']['profile']]}")
         self.max_ticks = state.get("max_ticks", self.max_ticks)
         remaining = self.max_ticks-state["tick"]
         refresh = state.get("next_refresh")
@@ -686,19 +746,17 @@ def event_message(event):
     description = {"refreshed": "空房发生换位", "dungeon_event": "地下城的空房发生变化",
                    "opened": f"{who}开启宝箱", "teleported": f"{who}通过传送门",
                    "picked": f"{who}取得宝物", "dropped": "攻击命中，AI 掉落宝物" if who == "AI" else "你被击中，宝物已落地",
-                   "won": f"{who}带回了宝物", "trapped": "触发伪装药剂陷阱",
-                   "breaking": "正在拆挡板，继续交互一次", "broke": "挡板已拆除"}
+                   "won": f"{who}带回了宝物", "trapped": "触发伪装药剂陷阱"}
     if kind in description:
         return description[kind]
     if kind in {"item_taken", "used"}:
         potion = POTIONS.get(event["potion"], "未知") + "药剂"
         return who + ("拾取了" if kind == "item_taken" else "使用了") + potion
     return {"wall": "路线受墙体阻挡", "collision": "移动发生冲突", "stunned": "眩晕中",
-            "barrier": "挡板阻挡 · 可绕行或按 E 拆除", "no_item": "所选药剂当前不可拾取",
-            "no_barrier": "靠近挡板再拆除", "bag_full": "药剂背包已满",
+            "no_item": "所选药剂当前不可拾取", "bag_full": "药剂背包已满",
             "no_potion": "没有这类药剂", "stale_interaction": "交互目标已变化，请重新按 E",
             "attack_out_of_range": "持宝者超出攻击范围", "attack_wall": "攻击被墙体阻挡",
-            "attack_blocked": "攻击路径受阻", "blocked": "拾取路径被挡住",
+            "blocked": "拾取路径被挡住",
             "item_contested": "这瓶药剂已被对手抢先拾取",
             "no_coin":"附近没有金币", "coin_contested":"金币已被抢先拾取",
             "merchant_out_of_range":"超出商人交易范围", "thief_out_of_range":"超出窃贼交易范围",
@@ -722,6 +780,10 @@ def find_swipl(explicit):
         path = Path(os.environ.get("ProgramFiles", "C:/Program Files")) / "swipl/bin/swipl.exe"
         if path.is_file():
             return str(path)
+        if local_app_data := os.environ.get("LOCALAPPDATA"):
+            portable = Path(local_app_data) / "RelicRush/swipl/bin/swipl.exe"
+            if portable.is_file():
+                return str(portable)
     raise FileNotFoundError("找不到 SWI-Prolog。请安装后使用 --swipl 指定 swipl 的路径。")
 
 

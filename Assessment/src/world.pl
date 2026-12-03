@@ -29,7 +29,7 @@
 :- use_module(room_contents,
               [ initial_room_contents/3, room_contents_id/3, room_contents_type/3,
                 ground_relic/2, shuffle_contents/4, update_ground_relic/4,
-                room_fixtures/2, update_fixtures/5
+                room_fixtures/2, update_fixtures/4
               ]).
 :- use_module(config, [game_parameter/2]).
 :- use_module(facilities, [empty_equipment/1]).
@@ -201,7 +201,7 @@ apply_current_round(World, BeforeContents, Opening, PlayerAction, AiAction, Even
         CurrentOpening = with_trade(Random,Trade)
     ; CurrentOpening = Opening ),
     update_ground_relic(Before.treasure, After.treasure, BeforeContents, WithTreasure),
-    update_fixtures(After.consumed, After.broken, After.opened, WithTreasure, Contents),
+    update_fixtures(After.consumed, After.opened, WithTreasure, Contents),
     ( After.status == running, game_parameter(refresh_interval, Interval),
       0 is After.tick mod Interval ->
         shuffle_rooms(After.actors, CurrentOpening, Contents, Refreshed, _),

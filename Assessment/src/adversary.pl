@@ -8,7 +8,7 @@
                           cardinal_target/3, on_segment/4]).
 :- use_module(room_contents, [relic_spawn/4]).
 :- use_module(planner, [plan_route/5]).
-:- use_module(facilities, [attack_reach/2, barrier_clear/3, attack_path/5]).
+:- use_module(facilities, [attack_reach/2, attack_path/4]).
 :- use_module(tactics, [choose_tactic/7, interception/2]).
 
 new_adversary(bot([], none, none)).
@@ -89,7 +89,7 @@ recovery_step(View, Target, Step) :-
     member(Offset, [4,-4,8,-8]),
     ( TX =:= X -> NX is X+Offset, NY = Y ; TY =:= Y, NX = X, NY is Y+Offset ),
     Step = position(NX,NY),
-    clear_segment(View.position, Step), barrier_clear(View.fixtures, View.position, Step),
+    clear_segment(View.position, Step),
     game_parameter(collision_radius, Radius),
     \+ ( segment_distance(View.enemy,View.position,Step,Gap), Gap < Radius ), !.
 
@@ -99,7 +99,7 @@ delivery_step(View, Target, move(To)) :-
     distance(View.position, Axis, Distance), Fraction is min(1, Speed/Distance),
     on_segment(View.position, Axis, Fraction, To),
     base(ai, Home, _), To = position(X,Y), once(room_at(X,Y,Home)), View.room \== Home,
-    clear_segment(View.position, To), barrier_clear(View.fixtures, View.position, To).
+    clear_segment(View.position, To).
 
 remember_room(View, Before, Seen) :-
     ( View.treasure == unknown, \+ memberchk(View.room, Before) -> Seen = [View.room|Before]
@@ -116,11 +116,11 @@ immediate_action(View, attack) :-
     View.treasure == carried(player),
     attack_reach(View.gear, Radius),
     ( get_dict(attack, View, Status), Status \== none -> Status == ready
-    ; attack_path(View.position, View.enemy, Radius, View.fixtures, ready) ), !.
+    ; attack_path(View.position, View.enemy, Radius, ready) ), !.
 immediate_action(View, use(stun)) :-
     View.treasure == carried(player),
     View.enemy_stun =:= 0,
-    View.gear = gear(Bag,_,_), memberchk(stun, Bag),
+    View.gear = gear(Bag,_), memberchk(stun, Bag),
     base(player, _, Home),
     game_parameter(carry_speed, Speed),
     game_parameter(stun_potion_ticks, Duration),
@@ -129,10 +129,10 @@ immediate_action(View, use(stun)) :-
     min(ExitGap,ChaseGap) =< Speed*Duration, !.
 immediate_action(View, use(reach)) :-
     View.treasure == carried(player),
-    View.gear = gear(Bag,0,_), memberchk(reach, Bag),
+    View.gear = gear(Bag,0), memberchk(reach, Bag),
     View.enemy_stun =< 1,
     game_parameter(boosted_attack_radius, Radius),
-    attack_path(View.position, View.enemy, Radius, View.fixtures, ready), !.
+    attack_path(View.position, View.enemy, Radius, ready), !.
 destination(View, _, Target, intercept) :- interception(View, Target), !.
 destination(View, _, Target, pursue) :-
     View.treasure == carried(player), !,
@@ -158,8 +158,9 @@ destination(View, Seen, Target, search) :-
 
 approach_carrier(View, Target) :-
     View.enemy = position(X, Y), View.position = position(AX, AY),
-    ( once(room_at(X, Y, View.room)), distance(View.position, View.enemy, D), D > 3 ->
-        TX is X+(AX-X)*3/D, TY is Y+(AY-Y)*3/D,
+    attack_reach(View.gear, Radius), Offset is min(3, Radius),
+    ( once(room_at(X, Y, View.room)), distance(View.position, View.enemy, D), D > Offset ->
+        TX is X+(AX-X)*Offset/D, TY is Y+(AY-Y)*Offset/D,
         Target = position(TX, TY)
     ; Target = View.enemy
     ).
@@ -197,17 +198,10 @@ next_route(View, Backend, Target, Cached, Plan, Engine, Action, Goal, Steps, Rep
 
 travel_action(View, Target, Action) :-
     From = View.position,
-    findall(Axis, (cardinal_target(From, Target, Axis), clear_segment(From, Axis)), Axes),
-    ( member(Axis, Axes), barrier_clear(View.fixtures, From, Axis) ->
+    ( cardinal_target(From, Target, Axis), clear_segment(From, Axis) ->
         move_along(View, Axis, Action)
-    ; Axes = [Axis|_] -> move_along(View, Axis, Action)
     ; Action = wait ).
 
-move_along(View, Target, break) :-
-    game_parameter(interaction_radius, Range),
-    member(Fixture, View.fixtures), Fixture = fixture(_,barrier(active),At),
-    within_sight(View.position, At, Range),
-    \+ barrier_clear([Fixture], View.position, Target), !.
 move_along(View, Target, move(Sidestep)) :-
     View.enemy = Enemy,
     game_parameter(vision_radius, Range), within_sight(View.position, Enemy, Range),
@@ -223,7 +217,6 @@ sidestep(View, position(TX,TY), Enemy, Position) :-
     ; TY =:= Y, MX = X, MY is Y+Offset ),
     Position = position(MX,MY),
     clear_segment(View.position, Position),
-    barrier_clear(View.fixtures, View.position, Position),
     game_parameter(collision_radius, Limit),
     segment_distance(Enemy, View.position, Position, Separation), Separation >= Limit.
 

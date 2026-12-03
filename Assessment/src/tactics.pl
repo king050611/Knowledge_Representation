@@ -3,7 +3,7 @@
 :- use_module(config, [game_parameter/2]).
 :- use_module(world_map, [base/3, room_at/3, within_sight/3, distance/3, passage/3,
                           connected/2, cardinal_target/3, clear_segment/2]).
-:- use_module(facilities, [barrier_clear/3, closest_fixture/5, attack_path/5]).
+:- use_module(facilities, [closest_fixture/5, attack_path/4]).
 
 choose_tactic(View, Target, Goal, Action, Purpose, Reason) :-
     choose_tactic(View, Target, Goal, Action, Purpose, Reason, _).
@@ -32,7 +32,7 @@ tactic(View, _, search, Action, supply, Reason, Benefit, Cost, 0) :-
     intel_action(View, Trade, Action, Reason, Benefit, Cost).
 tactic(View, _, search, Action, supply, Reason, Benefit, Cost, Risk) :-
     game_parameter(supply_deadline, Deadline), View.tick < Deadline,
-    View.gear = gear(Bag,_,_), length(Bag, Size),
+    View.gear = gear(Bag,_), length(Bag, Size),
     game_parameter(inventory_capacity, Capacity), Size < Capacity,
     supply_action(View, Bag, Action, Reason, Benefit, Cost),
     ( View.enemy \== none -> Risk = 3 ; Risk = 0 ).
@@ -47,7 +47,7 @@ mission_for(_, _, _, none).
 threatened(View) :-
     View.enemy_stun =:= 0,
     game_parameter(boosted_attack_radius, Radius),
-    attack_path(View.position, View.enemy, Radius, View.fixtures, ready).
+    attack_path(View.position, View.enemy, Radius, ready).
 
 supply_action(View, _, take_item, take_local_potion, 1, 1) :-
     game_parameter(pickup_radius, Radius),
@@ -89,10 +89,9 @@ local_approach(View, position(X,Y), Cost) :-
     game_parameter(interaction_radius, Range),
     distance(View.position, At, Gap), Gap > Range,
     actor_speed(View, Speed),
-    leg_eta(View.fixtures, View.position, At, Speed, Cost),
+    leg_eta(View.position, At, Speed, Cost),
     game_parameter(tactical_budget, Budget), Cost =< Budget,
-    once((cardinal_target(View.position,At,Axis), clear_segment(View.position,Axis),
-          barrier_clear(View.fixtures,View.position,Axis))).
+    once((cardinal_target(View.position,At,Axis), clear_segment(View.position,Axis))).
 
 useful_portal(View, position(X,Y), Action, Reason, Saved, Cost) :-
     get_dict(portals, View, Portals), once(room_at(X,Y,Goal)),
@@ -101,15 +100,14 @@ useful_portal(View, position(X,Y), Action, Reason, Saved, Cost) :-
     member(fixture(Source,portal(Pair,active),Entrance), View.fixtures),
     member(portal_seen(Other,Pair,active,Destination), Portals), Other \== Source,
     Destination = position(PX,PY), once(room_at(PX,PY,Exit)),
-    barrier_clear(View.fixtures, Destination, Destination),
     \+ ( distance(View.enemy, Destination, Gap), Gap < 1 ),
     ( closest_fixture(View.position, Range, View.fixtures, portal(_,active), fixture(Source,_,_)) ->
         Action = teleport, Reason = shorter_known_route, Cost = 1
     ; local_approach(View, Entrance, Approach),
       Action = move(Entrance), Reason = approach_portal, Cost is Approach+1 ),
     actor_speed(View, Speed),
-    fastest_eta(View.fixtures, View.position, View.room, position(X,Y), Goal, Speed, Walk),
-    fastest_eta(View.fixtures, Destination, Exit, position(X,Y), Goal, Speed, Remaining),
+    fastest_eta(View.position, View.room, position(X,Y), Goal, Speed, Walk),
+    fastest_eta(Destination, Exit, position(X,Y), Goal, Speed, Remaining),
     Saved is Walk-Remaining-Cost, Saved >= 2.
 
 interception(View, Target) :-
@@ -120,12 +118,12 @@ interception(View, Target) :-
     findall(Eta-gate(Entry,Door),
             ( connected(Entry,Home), path(EnemyRoom,Entry,[Home],Route),
               doorway_center(Entry,Home,Door),
-              eta_route(Route,View.fixtures,View.enemy,Door,Carry,Travel),
+              eta_route(Route,View.enemy,Door,Carry,Travel),
               Eta is Travel+View.enemy_stun ), Choices),
     keysort(Choices, [EnemyEta-gate(Entry,Target)|Alternative]),
     ( Alternative = [OtherEta-_|_] -> OtherEta >= EnemyEta+3 ; true ),
-    fastest_eta(View.fixtures, View.position, View.room, View.enemy, EnemyRoom, Speed, Chase),
-    fastest_eta(View.fixtures, View.position, View.room, Target, Entry, Speed, Walk),
+    fastest_eta(View.position, View.room, View.enemy, EnemyRoom, Speed, Chase),
+    fastest_eta(View.position, View.room, Target, Entry, Speed, Walk),
     interception_eta(View, Target, Entry, Speed, Walk, Intercept),
     Intercept+2 =< EnemyEta, Intercept+1 < Chase.
 
@@ -135,8 +133,8 @@ interception_eta(View, Target, Room, Speed, Walk, Eta) :-
               member(portal_seen(B,Pair,active,Exit), View.portals), A \== B,
               Entry = position(X,Y), once(room_at(X,Y,View.room)),
               Exit = position(EX,EY), once(room_at(EX,EY,ExitRoom)),
-              leg_eta(View.fixtures,View.position,Entry,Speed,Approach),
-              fastest_eta(View.fixtures,Exit,ExitRoom,Target,Room,Speed,Remaining),
+              leg_eta(View.position,Entry,Speed,Approach),
+              fastest_eta(Exit,ExitRoom,Target,Room,Speed,Remaining),
               Travel is Approach+1+Remaining ), Shortcuts),
     min_list([Walk|Shortcuts], Eta).
 
@@ -144,8 +142,8 @@ actor_speed(View, Speed) :-
     ( View.treasure == carried(ai) -> game_parameter(carry_speed, Speed)
     ; game_parameter(move_speed, Speed) ).
 
-fastest_eta(Fixtures, From, Here, To, Goal, Speed, Eta) :-
-    findall(Cost, (path(Here,Goal,[],Route), eta_route(Route,Fixtures,From,To,Speed,Cost)), Costs),
+fastest_eta(From, Here, To, Goal, Speed, Eta) :-
+    findall(Cost, (path(Here,Goal,[],Route), eta_route(Route,From,To,Speed,Cost)), Costs),
     min_list(Costs, Eta).
 
 path(Goal, Goal, _, [Goal]) :- !.
@@ -153,18 +151,15 @@ path(Here, Goal, Seen, [Here|Rest]) :-
     connected(Here, Next), \+ memberchk(Next,[Here|Seen]),
     path(Next, Goal, [Here|Seen], Rest).
 
-eta_route([_], Fixtures, From, To, Speed, Eta) :- leg_eta(Fixtures,From,To,Speed,Eta).
-eta_route([Here,Next|Rest], Fixtures, From, To, Speed, Eta) :-
+eta_route([_], From, To, Speed, Eta) :- leg_eta(From,To,Speed,Eta).
+eta_route([Here,Next|Rest], From, To, Speed, Eta) :-
     doorway_center(Here,Next,Door),
-    leg_eta(Fixtures,From,Door,Speed,Leg),
-    eta_route([Next|Rest],Fixtures,Door,To,Speed,Remaining),
+    leg_eta(From,Door,Speed,Leg),
+    eta_route([Next|Rest],Door,To,Speed,Remaining),
     Eta is Leg+Remaining.
 
-leg_eta(Fixtures, position(X,Y), position(TX,TY), Speed, Eta) :-
-    ( ( member(Corner,[position(TX,Y),position(X,TY)]),
-        barrier_clear(Fixtures,position(X,Y),Corner),
-        barrier_clear(Fixtures,Corner,position(TX,TY)) ) -> Detour = 0 ; Detour = 2 ),
-    Eta is ceiling(abs(TX-X)/Speed)+ceiling(abs(TY-Y)/Speed)+Detour.
+leg_eta(position(X,Y), position(TX,TY), Speed, Eta) :-
+    Eta is ceiling(abs(TX-X)/Speed)+ceiling(abs(TY-Y)/Speed).
 
 doorway_center(A, B, Door) :-
     once(passage(A,B,doorway(Axis,Fixed,Low,High))),

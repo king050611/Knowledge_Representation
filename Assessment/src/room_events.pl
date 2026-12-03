@@ -53,5 +53,4 @@ object_slot(object(_,chest(closed,_),_,_), reserved_reward).
 
 object_spot(object(_,_,X,Y), position(X,Y)).
 object_spot(potion(X,Y,_), position(X,Y)).
-object_spot(barricade(X,Y,_), position(X,Y)).
 object_spot(relic(X,Y), position(X,Y)).

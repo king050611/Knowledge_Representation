@@ -7,7 +7,7 @@ player_action(use(Kind), _, use(Kind)) :- potion_kind(Kind).
 player_action(buy(Kind), _, buy(Kind)) :- product_kind(Kind).
 player_action(Action, _, Action) :-
     compound(Action), compound_name_arguments(Action, Kind, [Id]), ground(Id),
-    memberchk(Kind, [take_item,take_coin,open_chest,teleport,break]).
+    memberchk(Kind, [take_item,take_coin,open_chest,teleport]).
 player_action(move(X, Y), _, move(position(X, Y))) :- valid_coordinate(X), valid_coordinate(Y).
 player_action(direction(Direction), position(X, Y), move(position(TX, TY))) :-
     direction(Direction, DX, DY), game_parameter(move_speed, Speed),
@@ -36,7 +36,7 @@ parse_words([Text], Action) :- atom_string(Action, Text),
     ( simple_action(Action) ; memberchk(Action, [interact,look,help,quit,gold,shop]) ).
 
 simple_action(Action) :-
-    member(Action, [wait,take,attack,take_item,break,open_chest,teleport,take_coin]).
+    member(Action, [wait,take,attack,take_item,open_chest,teleport,take_coin]).
 potion_kind(Kind) :- memberchk(Kind, [stun,reach]).
 product_kind(Kind) :- potion_kind(Kind).
 product_kind(intel).

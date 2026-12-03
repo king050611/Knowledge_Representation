@@ -60,8 +60,8 @@ test(spawn_distance_is_balanced_over_door_centres,
      [setup(initialize_world(dungeon(seed(18)))), cleanup(initialize_world)]) :-
     base(player, PlayerRoom, Player), base(ai, AiRoom, AI),
     forall(relic_spawn(_,Room,X,Y),
-           ( relic_rush_tactics:fastest_eta([],Player,PlayerRoom,position(X,Y),Room,10,P),
-             relic_rush_tactics:fastest_eta([],AI,AiRoom,position(X,Y),Room,10,A),
+           ( relic_rush_tactics:fastest_eta(Player,PlayerRoom,position(X,Y),Room,10,P),
+             relic_rush_tactics:fastest_eta(AI,AiRoom,position(X,Y),Room,10,A),
              assertion(abs(P-A) =< 1) )).
 
 test(coin_pickup_uses_tick_priority_and_survives_shuffle,
@@ -100,7 +100,7 @@ test(last_merchant_item_is_atomic,
     world_snapshot(After),
     assertion(After.trade.balances == [player-1,ai-3]),
     assertion(memberchk(stun-0,After.trade.stock)),
-    assertion(memberchk(player-gear([stun],0,none),After.equipment)).
+    assertion(memberchk(player-gear([stun],0),After.equipment)).
 
 test(merchant_rejections_do_not_spend_gold,
      [setup(initialize_world(dungeon(seed(42)))), cleanup(initialize_world)]) :-
@@ -109,7 +109,7 @@ test(merchant_rejections_do_not_spend_gold,
     npc(merchant,_,At), Actors = [player-actor(At,0),ai-actor(position(550,250),0)],
     Near = Opening.put(actors, Actors),
     check_merchant_rejection(Near, insufficient_gold),
-    Full = Near.put(equipment,[player-gear([stun,reach],0,none),ai-gear([],0,none)]),
+    Full = Near.put(equipment,[player-gear([stun,reach],0),ai-gear([],0)]),
     check_merchant_rejection(Full, bag_full),
     Stunned = Near.put(actors,[player-actor(At,1),ai-actor(position(550,250),0)]),
     check_merchant_rejection(Stunned, stunned).

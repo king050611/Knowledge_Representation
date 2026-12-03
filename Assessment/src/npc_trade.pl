@@ -52,7 +52,7 @@ execute(buy(intel), Actor, Position, Before, In, Out, Events) :- !,
     intel_result(Actor, Position, Before, In, Out, Events).
 execute(buy(Product), Actor, Position, _, In, Out, Events) :-
     Trade = In.trade, memberchk(Actor-Gold,Trade.balances),
-    memberchk(Actor-gear(Bag,Reach,Kit), In.equipment),
+    memberchk(Actor-gear(Bag,Reach), In.equipment),
     ( \+ near_service(merchant, Position) -> Result = merchant_out_of_range
     ; \+ memberchk(Product-_, Trade.stock) -> Result = unknown_product
     ; memberchk(Product-Count0, Trade.stock), game_parameter(price(Product),Price0),
@@ -61,7 +61,7 @@ execute(buy(Product), Actor, Position, _, In, Out, Events) :-
         game_parameter(price(Product),Price), Debit is -Price,
         balance_delta(Actor, Debit, Trade, Paid),
         select(Product-Count, Paid.stock, Product-Remaining, Stock), Remaining is Count-1,
-        select(Actor-gear(Bag,Reach,Kit), In.equipment, Actor-gear([Product|Bag],Reach,Kit), Equipment),
+        select(Actor-gear(Bag,Reach), In.equipment, Actor-gear([Product|Bag],Reach), Equipment),
         Out = In.put(_{equipment:Equipment,trade:Paid.put(stock,Stock)}),
         Events = [bought(Actor,Product)]
     ; Out = In, Events = [rejected(Actor,Result)] ).

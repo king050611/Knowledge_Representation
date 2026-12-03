@@ -3,8 +3,8 @@
 :- use_module(config, [game_parameter/2]).
 :- use_module(world_map, [clear_segment/2, in_base/3, within_sight/3, distance/3,
                           cardinal_target/3, on_segment/4, legal_position/2]).
-:- use_module(facilities, [attack_reach/2, barrier_clear/3, stop_at_barrier/4,
-                           safe_relic_drop/3, facility_turn/4, attack_path/5,
+:- use_module(facilities, [attack_reach/2,
+                           safe_relic_drop/3, facility_turn/4, attack_path/4,
                            action_target/3, target_fixture/6]).
 
 resolve_round(Before, PlayerAction, AiAction, After, Events) :-
@@ -18,7 +18,7 @@ resolve_round(Before, PlayerAction, AiAction, After, Events) :-
     ( delivered(Treasure0, P0, A0, P1, A1, Winner) ->
         P2 = P1, A2 = A1, Treasure = Treasure0,
         Hit = none, Interaction = [won(Winner)], Status = won(Winner),
-        Effects = effects{equipment:Before.equipment, consumed:[], broken:[], opened:[], stuns:[]},
+        Effects = effects{equipment:Before.equipment, consumed:[], opened:[], stuns:[]},
         FacilityEvents = []
     ; facility_turn(Before, [player-PlayerAction, ai-AiAction], Effects, FacilityEvents),
       resolve_interaction(Before, Tick, PlayerAction, AiAction, Treasure, Hit, Interaction),
@@ -30,7 +30,7 @@ resolve_round(Before, PlayerAction, AiAction, After, Events) :-
     next_stun(ai, Hit, Effects.stuns, AStun, AiStun),
     After = state{actors:[player-actor(P2, PlayerStun), ai-actor(A2, AiStun)],
                   tick:Tick, status:Status, treasure:Treasure, equipment:Effects.equipment,
-                  consumed:Effects.consumed, broken:Effects.broken, opened:Effects.opened},
+                  consumed:Effects.consumed, opened:Effects.opened},
     move_outcome(player, PE, P0, PProposal, P1, P2, PlayerEvent),
     move_outcome(ai, AE, A0, AProposal, A1, A2, AiEvent),
     append([PlayerEvent, AiEvent, Interaction, FacilityEvents], Events).
@@ -39,7 +39,7 @@ propose_move(Actor, move(Target), Stun, Position, State, To, Event) :-
     !,
     ( Stun > 0 -> To = Position, Event = rejected(Actor, stunned)
     ; speed(Actor, State, Speed),
-      movement_step(Position, Target, Speed, State.fixtures, To, Blocked),
+      movement_step(Position, Target, Speed, To, Blocked),
       ( Blocked == none -> Event = none ; Event = rejected(Actor, Blocked) )
     ).
 propose_move(Actor, Action, Stun, Position, State, To, Event) :-
@@ -60,19 +60,16 @@ portal_destination(Target, Fixtures, From, Destination) :-
     target_fixture(Target, From, Radius, Fixtures, portal(_,active),
                     fixture(Source,portal(Selected,active),_)),
     member(fixture(Exit,portal(Selected,active),Destination), Fixtures), Exit \== Source,
-    Destination = position(X,Y), legal_position(X,Y), \+ in_base(_,X,Y),
-    barrier_clear(Fixtures, Destination, Destination), !.
+    Destination = position(X,Y), legal_position(X,Y), \+ in_base(_,X,Y), !.
 
 speed(Actor, State, Speed) :-
     ( State.treasure == carried(Actor) -> Key = carry_speed ; Key = move_speed ),
     game_parameter(Key, Speed).
 
-movement_step(From, Target, Speed, Fixtures, To, Blocked) :-
-    findall(Step, ( cardinal_target(From, Target, AxisTarget),
-                    bounded_step(From, AxisTarget, Speed, Step),
-                    clear_segment(From, Step) ), Open),
-    ( member(Step, Open), barrier_clear(Fixtures, From, Step) -> To = Step, Blocked = none
-    ; Open = [Step|_] -> stop_at_barrier(Fixtures, From, Step, To), Blocked = barrier
+movement_step(From, Target, Speed, To, Blocked) :-
+    ( cardinal_target(From, Target, AxisTarget),
+      bounded_step(From, AxisTarget, Speed, Step),
+      clear_segment(From, Step) -> To = Step, Blocked = none
     ; distance(From, Target, D), D =:= 0 -> To = From, Blocked = none
     ; To = From, Blocked = wall ).
 
@@ -177,7 +174,7 @@ attack_status(Actor, State, Target, To, Status) :-
     ; State.treasure = carried(Target), Target \== Actor,
       memberchk(Target-actor(To, _), Actors),
       memberchk(Actor-Gear, State.equipment) ->
-        attack_reach(Gear, Radius), attack_path(From, To, Radius, State.fixtures, Status)
+        attack_reach(Gear, Radius), attack_path(From, To, Radius, Status)
     ; Status = no_target
     ).
 
@@ -214,4 +211,5 @@ next_stun(Actor, Hit, Effects, Before, After) :-
     ( Actor == Hit -> game_parameter(stun_ticks, HitStun) ; HitStun = 0 ),
     ( memberchk(potion(Actor,PotionStun), Effects) -> true ; PotionStun = 0 ),
     ( memberchk(trap(Actor,TrapStun), Effects) -> true ; TrapStun = 0 ),
+    % 本轮只递减旧眩晕，陷阱时长从下一次行动开始消耗。
     After is max(TrapStun, Remaining+HitStun+PotionStun).

@@ -103,10 +103,12 @@ start :-
 
 commands :-
     writeln('n/s/east/w | move X Y | interact/e | attack | use stun/reach | wait | look | help | quit'),
-    writeln('Other commands: take | take_item | take_coin | open_chest | teleport | break | gold | shop | buy PRODUCT').
+    writeln('Other commands: take | take_item | take_coin | open_chest | teleport | gold | shop | buy PRODUCT'),
+    game_parameter(attack_radius, Base), game_parameter(boosted_attack_radius, Boosted),
+    format('Attack range: ~g (~g with reach potion).~n', [Base, Boosted]).
 
 show(View) :-
-    View.gear = gear(Bag,Reach,_),
+    View.gear = gear(Bag,Reach),
     format('Tick ~w  ~w  ~w  treasure=~w  enemy=~w  status=~w~n',
            [View.tick, View.room, View.position, View.treasure, View.enemy, View.status]),
     format('inventory=~w  stun=~w  reach=~w~n', [Bag, View.stun, Reach]).

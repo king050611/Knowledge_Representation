@@ -1,7 +1,7 @@
 :- use_module('../src/world').
 :- use_module('../src/round_rules', [resolve_round/5]).
 :- use_module('../src/knowledge_base', [observe/5, public_events/2]).
-:- use_module('../src/room_contents', [update_fixtures/5, shuffle_contents/4, room_fixtures/2]).
+:- use_module('../src/room_contents', [update_fixtures/4, shuffle_contents/4, room_fixtures/2]).
 :- use_module('../src/room_events', [room_event/5]).
 :- use_module('../src/adversary', [new_adversary/1, adversary_action/7, adversary_feedback/3]).
 :- use_module('../src/game', [start_match/3, play_turn/4]).
@@ -23,7 +23,7 @@ test(retired_potions_and_actions_are_rejected, [cleanup(initialize_world)]) :-
     forall(member(Command,[use(shield),use(detection),inspect,buy(shield),buy(detection)]),
            ( start_match(none,dungeon(seed(42)),Session),
              play_turn(Command,Session,Next,[rejected(player,invalid_command)]),
-             assertion(Next.view.gear == gear([],0,none)),
+             assertion(Next.view.gear == gear([],0)),
              assertion(Next.view.trade.gold == 1) )).
 
 test(trap_type_stays_hidden_and_ai_pickup_is_private) :-
@@ -34,7 +34,7 @@ test(trap_type_stays_hidden_and_ai_pickup_is_private) :-
     assertion(memberchk(fixture(unknown,item(unknown),At), Ai.fixtures)),
     resolve_round(Before, wait, take_item, After, Events),
     assertion(After.consumed == [item(example)]),
-    assertion(memberchk(ai-actor(position(52,50),2),After.actors)),
+    assertion(memberchk(ai-actor(position(52,50),6),After.actors)),
     assertion(Events == [trapped(ai)]), public_events(Events,[]).
 
 test(chest_order_state_and_multiple_item_ids) :-
@@ -48,13 +48,13 @@ test(chest_order_state_and_multiple_item_ids) :-
     assertion(memberchk(rejected(ai,no_closed_chest), OddEvents)),
     resolve_round(Before.put(tick,1), open_chest, open_chest, _, EvenEvents),
     assertion(memberchk(opened(ai), EvenEvents)),
-    update_fixtures([], [], Odd.opened, BeforeContents, Opened),
+    update_fixtures([], Odd.opened, BeforeContents, Opened),
     shuffle_contents([room1,room3], [room3-contents(room3,normal,[])|Opened], Moved, _),
     room_fixtures(Moved, AfterFixtures),
     assertion(memberchk(fixture(chest(test),chest(open,reach),position(50,250)), AfterFixtures)),
     memberchk(fixture(reward(chest(test)),item(reach),position(RX,RY)), AfterFixtures),
     assertion(room_at(RX,RY,room3)),
-    update_fixtures([reward(chest(test))], [], [], Moved, Consumed),
+    update_fixtures([reward(chest(test))], [], Moved, Consumed),
     room_fixtures(Consumed, Remaining),
     memberchk(fixture(supply(test),item(stun),position(SX,SY)), Remaining),
     assertion(room_at(SX,SY,room3)),
@@ -115,8 +115,9 @@ test(hundred_seeds_preserve_world_invariants) :-
              findall(Id,member(fixture(Id,_,_),State.fixtures),Ids),
              sort(Ids,Unique), same_length(Ids,Unique),
              length(Unique, Count), assertion(Count =< 48),
-             forall(member(fixture(_,_,position(X,Y)),State.fixtures),
-                    assertion((legal_position(X,Y), \+ in_base(_,X,Y)))),
+             forall(member(fixture(_,Kind,position(X,Y)),State.fixtures),
+                    assertion((memberchk(Kind,[item(_),chest(_,_),portal(_,_),coin]),
+                               legal_position(X,Y), \+ in_base(_,X,Y)))),
              findall(Relic,relic_state(Relic),Relics),
              assertion(Relics = [ground(X,Y)]),
              Relics = [ground(RX,RY)], assertion((legal_position(RX,RY), \+ in_base(_,RX,RY))) )).
@@ -265,7 +266,7 @@ scenario(Player, Ai, Treasure, Fixtures, State) :-
     findall(Room-normal, room(Room,_), Types),
     State = state{tick:0, status:running, actors:[player-actor(Player,0),ai-actor(Ai,0)],
                   treasure:Treasure, fixtures:Fixtures, types:Types,
-                  equipment:[player-gear([],0,none),ai-gear([],0,none)]}.
+                  equipment:[player-gear([],0),ai-gear([],0)]}.
 
 pair(First,Second,[fixture(portal(a),portal(pair,active),First),
                    fixture(portal(b),portal(pair,active),Second)]).

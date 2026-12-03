@@ -176,7 +176,7 @@ test(shuffle_moves_eligible_room_contents_in_one_cycle) :-
 
 test(shuffle_preserves_room_object_state) :-
     ItemRoom = contents(room1, item, []),
-    TrapRoom = contents(room3, trap, [relic(27, 71), barricade(12, 20, destroyed)]),
+    TrapRoom = contents(room3, trap, [relic(27, 71), object(chest(example),chest(open,reach),12,20)]),
     Before = [room1-ItemRoom, room3-TrapRoom],
     shuffle_contents([room1, room3], Before, After, _),
     assertion(memberchk(room1-TrapRoom, After)),
@@ -190,21 +190,20 @@ test(potion_positions_vary_between_openings,
               memberchk(fixture(item(room1),item(_),Position),State.fixtures) ), Positions),
     sort(Positions, Unique), length(Unique, Count), assertion(Count > 1),
     forall(member(position(X,Y), Positions),
-           ( assertion(between(8,92,X)), assertion(between(8,92,Y)),
-             assertion((X-64)^2+(Y-66)^2 >= 7^2) )).
+           ( assertion(between(8,92,X)), assertion(between(8,92,Y)) )).
 
 test(shuffle_repositions_existing_potions_and_leaves_occupied_rooms_alone) :-
-    Moving = contents(room1,item,[potion(50,50,stun),barricade(64,66,active),relic(45,55)]),
+    Moving = contents(room1,item,[potion(50,50,stun),object(coin(example),coin,64,66),relic(45,55)]),
     Consumed = contents(room3,item,[]),
     Occupied = contents(room4,trap,[potion(60,70,trap)]),
     Before = [room1-Moving,room3-Consumed,room4-Occupied],
     shuffle_contents([room1,room3],Before,After,_),
     assertion(memberchk(room1-Consumed,After)),
     assertion(memberchk(room4-Occupied,After)),
-    memberchk(room3-contents(room1,item,[potion(X,Y,stun),barricade(64,66,active),relic(45,55)]),After),
+    memberchk(room3-contents(room1,item,[potion(X,Y,stun),object(coin(example),coin,64,66),relic(45,55)]),After),
     assertion(between(8,92,X)), assertion(between(8,92,Y)),
     assertion(position(X,Y) \== position(50,50)),
-    assertion((X-64)^2+(Y-66)^2 >= 7^2),
+    assertion((X-64)^2+(Y-66)^2 >= 3^2),
     assertion((X-45)^2+(Y-55)^2 >= 3^2).
 
 test(shuffle_skips_empty_bases_and_each_occupied_room) :-

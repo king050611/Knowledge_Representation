@@ -51,9 +51,6 @@ visible_room_type(Type, Type).
 
 visible_fixture(Room, From, Radius, fixture(_,item(_),At), fixture(unknown,item(unknown),At)) :-
     visible_from(Room, From, At, Radius).
-visible_fixture(Room, From, Radius, fixture(_,barrier(active),At), fixture(unknown,barrier(active),At)) :-
-    game_parameter(barricade_radius, Size), Range is Radius+Size,
-    visible_from(Room, From, At, Range).
 visible_fixture(Room, From, Radius, fixture(_,chest(State,_),At), fixture(unknown,chest(State),At)) :-
     visible_from(Room, From, At, Radius).
 visible_fixture(Room, From, Radius, fixture(Id,portal(Pair,State),At),
@@ -102,4 +99,4 @@ public_event(Event, Event).
 private_event(used(ai, reach)).
 private_event(Event) :-
     compound(Event), compound_name_arguments(Event, Name, [ai|_]),
-    memberchk(Name, [rejected,item_taken,trapped,breaking,broke,opened,teleported,coin_taken,bought,intel_bought]).
+    memberchk(Name, [rejected,item_taken,trapped,opened,teleported,coin_taken,bought,intel_bought]).

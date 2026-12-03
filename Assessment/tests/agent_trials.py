@@ -153,7 +153,9 @@ def distance(a, b):
 def trials(engine, strategy, seeds, external, profile, audit):
     total = Counter()
     actions = Counter()
-    economy = Counter()
+    observed_totals = Counter()
+    openings = {}
+    longest_same_victim_streak = 0
     started = perf_counter()
     for seed in seeds:
         state = request(engine, "new", seed=seed, profile=profile)
@@ -187,8 +189,13 @@ def trials(engine, strategy, seeds, external, profile, audit):
         total["ticks"] += state["tick"]
         if audit:
             observed = request(engine, "audit")
-            economy.update({key:value for key,value in observed.items() if key != "ok"})
-    return dict(counts=total, tactics=actions, audit=economy, seconds=round(perf_counter()-started, 3))
+            openings[seed] = observed.pop("opening")
+            longest_same_victim_streak = max(longest_same_victim_streak, observed.pop("same_victim_streak"))
+            observed_totals.update({key: value for key, value in observed.items() if key != "ok"})
+    result = dict(counts=total, tactics=actions, audit=observed_totals, seconds=round(perf_counter()-started, 3))
+    if audit:
+        result.update(openings=openings, longest_same_victim_streak=longest_same_victim_streak)
+    return result
 
 
 def main():

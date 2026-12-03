@@ -30,7 +30,6 @@ fixture_action(coin, take_coin, coin, pickup_radius, false).
 fixture_action(item(unknown), take_item, unknown, pickup_radius, false).
 fixture_action(chest(closed), open_chest, chest, interaction_radius, false).
 fixture_action(portal(_,active), teleport, portal, interaction_radius, false).
-fixture_action(barrier(active), break, barrier, interaction_radius, false).
 
 fixture_status(View, _, teleport, portal_carry) :-
     View.treasure == carried(View.actor), game_parameter(portal_carry, false), !.
@@ -38,7 +37,7 @@ fixture_status(_, _, _, ready).
 
 service_offer(merchant, View, Product, Offer, Status) :-
     member(Offer, View.trade.offers), Product = Offer.product,
-    View.gear = gear(Bag,_,_), merchant_status(Bag, View.trade.gold, Offer, Status).
+    View.gear = gear(Bag,_), merchant_status(Bag, View.trade.gold, Offer, Status).
 service_offer(thief, View, intel, Offer, Status) :-
     game_parameter(price(intel), Price), game_parameter(intel_lock_ticks, Duration),
     Offer = offer{price:Price,duration:Duration},
