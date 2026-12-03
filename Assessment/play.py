@@ -56,6 +56,7 @@ TEXT = "#eef5fc"
 MUTED = "#a5b6c9"
 PLAYER = "#64ead4"
 RIVAL = "#ff8c86"
+ALLY = "#8bd7bd"
 RELIC = "#ffcf6e"
 POTION = "#9bc7ff"
 PICKUP_RANGE = "#86dcff"
@@ -69,6 +70,15 @@ ACTION_NAMES = {"take": "拾取宝物", "attack": "攻击", "take_item": "拾取
                 "teleport": "使用传送门", "buy": "购买", "take_coin": "拾取金币", "private": "私人行动"}
 POTION_KEYS = {"1": "stun", "2": "reach"}
 MAP_LABELS = {"dungeon": "地下城 · 18 房", "classic": "经典图 · 8 房"}
+MATCH_LABELS = {"classic": "Classic · 1 对 1", "challenge": "Challenge · 1 对 2", "team": "Team · 2 对 2"}
+STRATEGIES = {"seeker": ("Seeker", "信息增益 · 探索、搜集金币和情报"),
+              "hunter": ("Hunter", "预计到达时间 · 预测撤离路线并拦截"),
+              "runner": ("Runner", "风险加权 Dijkstra · 优先走安全路线交付")}
+TASK_LABELS = {"search": "探索", "intercept": "拦截", "pursue": "追击", "deliver": "交付",
+               "collect": "夺宝", "supply": "补给", "support": "支援", "portal": "传送",
+               "stunned": "眩晕", "interact": "交互", "wait": "等待", "takeover": "接替探索",
+               "team_move": "协作移动", "team_explore": "侦察", "team_take": "按计划夺宝",
+               "team_wait": "等待队友"}
 
 
 class Engine:
@@ -216,7 +226,14 @@ class Board(tk.Canvas):
             self.create_text(x,y-18,text="私有情报",fill=RELIC,font=(FONT,9))
         treasure = self.state["treasure"]
         carrier = treasure.get("owner")
-        if enemy is not None:
+        if "characters" in self.state:
+            for role in self.state["characters"]:
+                if role["id"] != "player" and role["position"] is not None:
+                    label = STRATEGIES[role["strategy"]][0]
+                    color = ALLY if role["side"] == "player" else RIVAL
+                    self.token(role["position"], color, label, carrier == role["id"],
+                               role["stun"], role["id"] + "_token", None)
+        elif enemy is not None:
             self.token(enemy, RIVAL, "AI", carrier == "ai", self.state.get("enemy_stun", 0),
                        "ai_token", ai_ranges)
         self.token(self.state["position"], PLAYER, "你", carrier == "player", self.state["stun"],
@@ -308,6 +325,8 @@ class GameWindow:
         self.mode = mode
         self.seed = seed
         self.map_choice = tk.StringVar(window, value=MAP_LABELS[profile])
+        self.match_choice = tk.StringVar(window, value=MATCH_LABELS["classic"])
+        self.partner_choice = tk.StringVar(window, value="Seeker")
         self.held_keys = {}
         self.pending_direction = None
         self.move_timer = None
@@ -338,7 +357,7 @@ class GameWindow:
         sidebar_panel.pack(side="right", fill="y", padx=(6, 0))
         footer = tk.Frame(sidebar_panel, bg=PANEL, padx=8, pady=8)
         footer.pack(side="bottom", fill="x")
-        self.new_button = self.button(footer, "重新开局", self.new, primary=True)
+        self.new_button = self.button(footer, "开始对局", self.new, primary=True)
         self.new_button.pack(side="left", fill="x", expand=True, padx=(0, 4))
         self.interact_button = self.button(footer, "交互 E", self.interact)
         self.interact_button.pack(side="right", fill="x", expand=True, padx=(4, 0))
@@ -355,7 +374,19 @@ class GameWindow:
             scrollregion=self.sidebar_scroll.bbox("all")))
         self.sidebar_scroll.bind("<Configure>", lambda event: self.sidebar_scroll.itemconfigure(
             sidebar_item, width=event.width))
-        self.title = self.label(sidebar, "寻找宝物", TEXT, 15, True)
+        setup = tk.Frame(sidebar, bg=PANEL)
+        setup.pack(fill="x", pady=(0, 12))
+        tk.OptionMenu(setup, self.match_choice, *MATCH_LABELS.values(),
+                      command=self.select_match).pack(fill="x")
+        self.partner_menu = tk.OptionMenu(setup, self.partner_choice,
+                                          *(name for name, _ in STRATEGIES.values()),
+                                          command=self.describe_partner)
+        self.partner_menu.pack(fill="x", pady=(4, 0))
+        self.partner_note = self.label(setup, "", MUTED, 9)
+        self.partner_note.config(wraplength=204)
+        self.partner_note.pack(anchor="w", pady=(4, 0))
+        self.select_match()
+        self.title = self.label(sidebar, "选择模式后开始", TEXT, 15, True)
         self.title.pack(anchor="w")
         self.detail = self.label(sidebar, "", MUTED)
         self.detail.pack(anchor="w", pady=(4, 10))
@@ -393,7 +424,7 @@ class GameWindow:
             window.bind(event, self.scroll_sidebar)
         window.protocol("WM_DELETE_WINDOW", self.close)
         window.after(30, self.poll)
-        self.new()
+        self.sync_buttons()
 
     @staticmethod
     def label(parent, text, color, size=11, bold=False):
@@ -423,12 +454,28 @@ class GameWindow:
             self.sidebar_scroll.yview_scroll(-1 if upward else 1, "units")
             return "break"
 
+    def select_match(self, _selection=None):
+        team = self.match_choice.get() == MATCH_LABELS["team"]
+        self.partner_menu.config(state=tk.NORMAL if team else tk.DISABLED)
+        self.describe_partner()
+
+    def describe_partner(self, _selection=None):
+        description = ""
+        if self.match_choice.get() == MATCH_LABELS["team"]:
+            description = next(info for name, info in STRATEGIES.values()
+                               if name == self.partner_choice.get())
+        self.partner_note.config(text=description)
+
     def new(self):
         if not self.busy and self.interaction_menu is None:
             self.clear_keys()
             self.history.delete(0, tk.END)
             profile = next(key for key, label in MAP_LABELS.items() if label == self.map_choice.get())
-            request = {"command": "new", "profile": profile}
+            mode = next(key for key, label in MATCH_LABELS.items() if label == self.match_choice.get())
+            request = {"command": "new", "profile": profile, "match_mode": mode}
+            if mode == "team":
+                request["teammate"] = next(key for key, (name, _) in STRATEGIES.items()
+                                           if name == self.partner_choice.get())
             if self.seed is not None:
                 request["seed"] = self.seed
             self.send(request)
@@ -619,6 +666,7 @@ class GameWindow:
         self.state = state
         self.mode = state.get("mode", self.mode)
         self.board.show(state)
+        self.new_button.config(text="重新开局")
         if "map" in state:
             self.window.title(f"Relic Rush · {MAP_LABELS[state['map']['profile']]}")
         self.max_ticks = state.get("max_ticks", self.max_ticks)
@@ -634,12 +682,19 @@ class GameWindow:
         treasure = state["treasure"]
         titles = {"ground": "发现宝物", "unknown": "寻找宝物"}
         title = titles.get(treasure["kind"], "你携带宝物" if treasure.get("owner") == "player" else "AI 携带宝物")
-        if treasure["kind"] == "ground" and state.get("treasure_source") == "ai":
-            title = "AI 已看见宝物"
+        if treasure["kind"] == "ground":
+            source = state.get("treasure_source")
+            if source == "ai":
+                title = "AI 已看见宝物"
+            elif source == "ally":
+                title = "队友已看见宝物"
         if state["status"] == "draw":
             title = "超时平局"
         elif state["status"] == "won":
-            title = "你赢了" if state["winner"] == "player" else "AI 赢了"
+            if state.get("match_mode") == "team":
+                title = "你的队伍获胜" if state["winner"] == "player" else "敌方队伍获胜"
+            else:
+                title = "你赢了" if state["winner"] == "player" else "AI 赢了"
         self.title.config(text=title)
         coordinates = "，".join(f"{coordinate:.1f}" for coordinate in state["position"])
         effects = []
@@ -662,8 +717,15 @@ class GameWindow:
             nearby = next((npc for npc in trade["npcs"] if npc["room"] == state["room"]), None)
             if nearby:
                 details.append("靠近 NPC 后按 E 交易")
+        for role in state.get("characters", ()):
+            if role["id"] != "player" and role["side"] == "player":
+                name = STRATEGIES[role["strategy"]][0]
+                task = role["task"]
+                purpose = TASK_LABELS.get(task["purpose"], task["purpose"]) if task else "待命"
+                stun = f" · 眩晕 {role['stun']}" if role["stun"] else ""
+                details.append(f"队友 {name} · {purpose}{stun}")
         self.detail.config(text="\n".join(details), justify="left")
-        engine = {"pddl": "Pyperplan", "local": "本地路径规划", "ready": "待规划"}.get(state["engine"], state["engine"])
+        engine = {"pddl": "Pyperplan", "local": "本地路径规划", "risk": "风险加权路径", "team_pddl": "协作 PDDL", "ready": "待规划"}.get(state["engine"], state["engine"])
         self.engine_label.config(text=f"AI · {engine}")
         if self.mode == "shared":
             self.ai_detail.config(text=ai_summary(state["ai"]))
@@ -755,6 +817,7 @@ def event_message(event):
     return {"wall": "路线受墙体阻挡", "collision": "移动发生冲突", "stunned": "眩晕中",
             "no_item": "所选药剂当前不可拾取", "bag_full": "药剂背包已满",
             "no_potion": "没有这类药剂", "stale_interaction": "交互目标已变化，请重新按 E",
+            "friendly_target": "持宝者是队友",
             "attack_out_of_range": "持宝者超出攻击范围", "attack_wall": "攻击被墙体阻挡",
             "blocked": "拾取路径被挡住",
             "item_contested": "这瓶药剂已被对手抢先拾取",

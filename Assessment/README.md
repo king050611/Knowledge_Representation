@@ -2,7 +2,7 @@
 
 ## Game Overview — 游戏介绍
 
-你和一名 AI 从不规则地下城两侧出发，争夺全图唯一的遗物。可以沿两条主路探索、向商人买药，或向窃贼购买私有情报。先把遗物带回己方基地的一方获胜。第 300 Tick 的合法交付仍然有效，该轮结束时无人交付则判平局。
+两个阵营从地下城两侧出发，争夺全图唯一的遗物。可以沿两条主路探索、向商人买药，或向窃贼购买私有情报。先把遗物带回己方基地的一方获胜。第 300 Tick 的合法交付仍然有效，该轮结束时无人交付则判平局。
 
 ## Quick Start — 快速开始
 
@@ -40,7 +40,7 @@ Get-Command swipl, pyperplan
 python play.py
 ```
 
-窗口打开后默认进入 18 房间地下城。在顶部选好「下局地图」，再点「重新开局」可切换地下城和八房经典图，也可用 `python play.py --profile classic` 直接进入经典图。较矮的窗口可以滚动右侧状态与事件区。交互和重开按钮固定在底部。可用 `python play.py --shared --seed 42` 用固定种子进入双视角。若 `swipl` 不在 PATH，请通过 `python play.py --swipl "<swipl.exe 的完整路径>"` 指定实际安装路径。
+窗口打开后，在右侧选择对局模式，再点击「开始对局」。默认地图是 18 房间地下城。在顶部选好「下局地图」，再点「重新开局」可切换地下城和八房经典图，也可用 `python play.py --profile classic` 直接进入经典图。较矮的窗口可以滚动右侧状态与事件区。交互和重开按钮固定在底部。可用 `python play.py --shared --seed 42` 用固定种子进入双视角。若 `swipl` 不在 PATH，请通过 `python play.py --swipl "<swipl.exe 的完整路径>"` 指定实际安装路径。
 
 **文字版**
 
@@ -54,9 +54,27 @@ swipl -q -s main.pl -g start -t halt
 
 ## Game Rules — 游戏规则
 
+### 对局模式与 AI 角色
+
+| 模式 | 阵容 |
+| --- | --- |
+| Classic | 1 位玩家对 1 名 AI |
+| Challenge | 1 位玩家对 2 名 AI |
+| Team | 1 位玩家与 1 名 AI 队友对 2 名 AI |
+
+地图和对局模式独立选择。Team 模式下，在开始按钮上方选择队友。队友玩家侧标识为绿色，敌方为红色。玩家使用原有 WASD、E 和 F 操作自身角色。敌方两名 AI 由种子分配不同策略。任何阵营成员把遗物带回本方基地，该阵营即获胜。
+
+| 角色 | 决策方法 |
+| --- | --- |
+| Seeker | 比较未知与过期房间的信息价值、公开候选位置、可见资源、路程、风险和队友已选目标。 |
+| Hunter | 比较追击与拦截的预计到达时间，根据对手回基地的路线选择提前到门口或继续追击。 |
+| Runner | 在门洞和已知传送门组成的图上运行加权 Dijkstra，依据到达时间、已知陷阱及可见威胁选择路线。 |
+
+文字版默认从 Classic 开始。也可指定模式及 Team 队友，例如运行 `swipl -q -s main.pl -g "start(team,runner)" -t halt`。
+
 ### 行动与移动
 
-- 开局是 Tick 0。每次行动（包括等待或被规则拒绝的行动）推进一 Tick，AI 同时选择一个行动。查看界面、切换视角、文字版的 `help` 和 `look` 不推进时间。双方行动冲突时，奇数 Tick 优先判玩家，偶数 Tick 优先判 AI。
+- 开局是 Tick 0。每次行动（包括等待或被规则拒绝的行动）推进一 Tick，每名 AI 根据同一行动前状态选择行动。查看界面、切换视角、文字版的 `help` 和 `look` 不推进时间。有冲突时按角色顺序轮换首位，1 对 1 时保持奇数 Tick 玩家优先、偶数 Tick AI 优先。
 - 玩家在 `dungeon_player` 的 `(50,250)` 出生，AI 在 `dungeon_ai` 的 `(550,250)` 出生。坐标以地图左上为原点，X 向右、Y 向下增加。
 - 每 Tick 只能沿一个轴移动，空手最多 10 单位，持宝最多 8 单位。地图点击或 `move X Y` 只走一步，两轴都有距离时优先尝试偏差较大的轴。过房间边界要穿过开放门洞。墙体或角色碰撞可能让移动停下或缩短，移动过程中两名角色须至少相距 1 单位。
 
@@ -65,7 +83,7 @@ swipl -q -s main.pl -g start -t halt
 - 角色进入房间后能看见房内任何距离的对手、遗物和物件。隔房时，通常只能透过门洞看见 7 单位内且没有墙体遮挡的目标。
 - 遗物从上下主路的四处候选点抽取。同一游戏进程内随机重开会避开上一局的起点。进入视野或向窃贼购买情报后可发现隐藏遗物。
 - 站在地面遗物 10 单位内、未眩晕且直线没有地图墙体时可以拾取。持宝后，位置向对手公开，移动上限从每 Tick 10 降为 8。
-- 只能攻击对方持宝者。普通射程为环境交互距离的 50%（当前 5），射程药剂生效时为普通射程的三倍（当前 15）。攻击按行动前的位置判定，墙体会阻挡攻击。命中会取消持宝者本轮移动，让遗物在其附近的安全地面落下，并加上 5 Tick 眩晕。掉宝后立即恢复空手状态，眩晕结束后每 Tick 可移动 10 单位。掉落坐标双方可见，双方都可重新拾取。
+- 只能攻击敌方持宝者。普通射程为环境交互距离的 50%（当前 5），射程药剂生效时为普通射程的三倍（当前 15）。攻击按行动前的位置判定，墙体会阻挡攻击。命中会取消持宝者本轮移动，让遗物在其附近的安全地面落下，并加上 5 Tick 眩晕。掉宝后立即恢复空手状态，眩晕结束后每 Tick 可移动 10 单位。掉落坐标双方可见，双方都可重新拾取。
 - 已经持宝时，从基地外合法走入自己的基地会自动交付。该次交付优先于同 Tick 的有效攻击与超时判定。在对方基地不会交付。结果为 `won(player)`（玩家获胜）、`won(ai)`（AI 获胜）或 `draw`（平局），终局后不再推进 Tick。
 
 ### 房间与药剂
@@ -83,7 +101,7 @@ swipl -q -s main.pl -g start -t halt
 ### V2.0 地下城行动
 
 - 地面药剂在拾取时才揭晓类型，伪装成药剂的陷阱也会在这时触发。
-- **开启宝箱**需要在未开的宝箱 10 单位内且直线无墙。成功后掉出一瓶药剂，下一轮可拾取。双方争抢遵循奇数轮玩家、偶数轮 AI 优先。打开状态会随房间内容保留。
+- **开启宝箱**需要在未开的宝箱 10 单位内且直线无墙。成功后掉出一瓶药剂，下一轮可拾取。同轮争抢按当前角色优先顺序结算。打开状态会随房间内容保留。
 - **传送**使用 10 单位内选中的活动入口。配对端点必须活动，出口必须安全且在基地外。持宝可传送，交付仍需合法走进己方基地。行动前遭到有效命中时，传送会被打断。
 - 随机和种子对局每 15 Tick 以 40% 概率在无人非基地房检查一次事件，可能出现补给、宝箱或已有传送门的开关状态变化。全局消息只报告地下城发生变化，进房后才能看见具体变化。原有 30 Tick 换位仍然执行。
 
@@ -103,7 +121,7 @@ swipl -q -s main.pl -g start -t halt
 
 ### 金币、交易和私有情报
 
-双方初始各有 1 金币。靠近商人或窃贼至 10 单位内可交易。按 `E` 或输入 `interact` 查看服务，确认商品后才购买。文字版也可用 `shop` 查看服务，或用 `gold` 查看余额。
+每个角色初始有 1 金币。靠近商人或窃贼至 10 单位内可交易。按 `E` 或输入 `interact` 查看服务，确认商品后才购买。文字版也可用 `shop` 查看服务，或用 `gold` 查看余额。
 
 - 射程药剂 1 金币，眩晕药剂 2 金币。售罄、背包已满、金币不足、眩晕或距离不符时不会扣费。购买占 1 Tick，成功后药剂进入背包。
 - `buy intel` 花费 2 金币，获得当前地面遗物坐标及 60 Tick 锁定。只有买家能看到标记与剩余时间。锁定房不参与换位或随机事件，遗物仍可被双方拾取。拾取或到期立即解除。遗物被携带或已有有效锁定时不能购买。
@@ -192,13 +210,13 @@ AI 使用自己的观察，优先搜索、争夺遗物及交付。它会在有�
 | 启动失败 | 检查终端错误或窗口右侧事件，确认 `main.pl`、`play.py` 和 `src/ui_bridge.pl` 来自同一项目目录 | **建议排查**。先用文字入口检查 Prolog，再检查 Python/Tkinter 及 `--swipl` 参数。 |
 | 输入没响应或格式错误 | 确认是 PowerShell、`?-` 还是游戏 `>`。桌面上一轮尚未返回时会暂缓接收操作 | **建议排查**。文字版用 `help`、`move 50 95`，先按 Enter。不要在 `>` 输入 `start.` 或 `move(50,95).`。桌面让游戏窗口获得焦点，等上一轮完成后再按键。 |
 | 无法移动 | `wall` 为墙，`collision` 为角色冲突，`stunned` 为眩晕 | **建议排查**。对齐门洞、与对手错开位置，或等待眩晕结束。移动距离缩短时看实际坐标。 |
-| 看见遗物却拿不到 | 检查是否仍在地面、直线距离是否 ≤5、是否隔墙或眩晕 | **建议排查**。先靠近到拾取圈内并保证直线畅通，再按 `E` 或输入 `take`。 |
+| 看见遗物却拿不到 | 检查是否仍在地面、直线距离是否 ≤10、是否隔墙或眩晕 | **建议排查**。先靠近到拾取圈内并保证直线畅通，再按 `E` 或输入 `take`。 |
 | AI 显示本地路径规划 | Pyperplan 缺失或没有返回有效路线，或最近一次路线用了本地规划 | **建议排查**。运行环境脚本及项目 PDDL 样例，按 `V` 查看真实目标和动作。本地最短路线仍可用于对局。 |
 | 游戏结束后按键无效 | 终局停止接受游戏行动 | **建议排查**。桌面点「重新开局」，文字版重新运行启动命令；若回到 `?-`，输入 `start.`。 |
 
 ## Testing — 测试方法
 
-所有命令从 `Assessment` 执行。五套 Prolog 测试只需要 SWI-Prolog。外部规划器实测使用环境脚本。
+所有命令从 `Assessment` 执行。七套 Prolog 测试使用 SWI-Prolog。安装 Pyperplan 后，可以为协作规划专项指定 Python 路径。
 
 | 检查范围 | 现有文件或入口 |
 | --- | --- |
@@ -209,6 +227,7 @@ AI 使用自己的观察，优先搜索、争夺遗物及交付。它会在有�
 | 新动作、事件、种子与战术 | `tests/test_v2.pl` |
 | 新地图、金币、交易与私有协议 | `tests/test_v22.pl` |
 | 攻击边界、精确目标和统一交互 | `tests/test_v231.pl` |
+| 多人回合、角色算法、组队与协作规划 | `tests/test_v24.pl` |
 | 三类公开观察对手的种子实验 | `python -B tests/agent_trials.py --profile dungeon --audit --seeds 10` |
 
 ```powershell
@@ -216,7 +235,8 @@ swipl -q -s tests/test_architecture.pl -g run_tests -t halt
 swipl -q -s tests/test_world.pl -g run_tests -t halt
 swipl -q -s tests/test_round.pl -g run_tests -t halt
 swipl -q -s tests/test_v2.pl -g run_tests -t halt
-swipl -q -s tests/test_architecture.pl -s tests/test_world.pl -s tests/test_round.pl -s tests/test_v2.pl -s tests/test_v22.pl -s tests/test_v231.pl -g run_tests -t halt
+$env:RELIC_RUSH_TEST_PLANNER_PYTHON = (Get-Command python).Source
+swipl -q -s tests/test_architecture.pl -s tests/test_world.pl -s tests/test_round.pl -s tests/test_v2.pl -s tests/test_v22.pl -s tests/test_v231.pl -s tests/test_v24.pl -g run_tests -t halt
 ```
 
 可独立检查内置路线。下面的查询应给出从 `room7` 经 `room6` 到 `room5` 的 `local` 路线。
@@ -229,6 +249,14 @@ swipl -q -s src/planner.pl -g "plan_route(none, room7, room5, Route, Engine), wr
 
 ```powershell
 python -m pyperplan pddl/domain.pddl pddl/problem.pddl
+```
+
+固定种子实验可指定对局模式、玩家脚本和队友。测试脚本在终局后返回统计，运行中的玩家脚本只读取普通玩家视图。
+
+```powershell
+python -B tests/agent_trials.py --match-mode challenge --enemy-strategies hunter hunter --without-coordination --player-strategy tactical --audit --seeds 5
+python -B tests/agent_trials.py --match-mode team --teammate runner --player-strategy tactical --audit --seeds 3
+python -B tests/agent_trials.py --match-mode challenge --planner-python (Get-Command python).Source --player-strategy tactical --audit --seeds 5
 ```
 
 ## Project Structure — 项目结构
@@ -245,7 +273,9 @@ Assessment/
 │   ├── world_map.pl        房间、墙、门洞、基地和位置判定
 │   ├── room_contents.pl    开局房型、遗物候选点和内容换位
 │   ├── world.pl            保存并更新真实对局状态
-│   ├── round_rules.pl      结算双方移动、拾取、攻击和交付
+│   ├── round_rules.pl      结算同轮移动、拾取、攻击和交付
+│   ├── roster.pl           对局阵容、角色阵营及轮换优先级
+│   ├── strategies.pl      三类策略的目标选择、风险路径及协作计划调度
 │   ├── facilities.pl      药剂、陷阱和安全掉落位置
 │   ├── knowledge_base.pl  为双方生成各自观察
 │   ├── room_events.pl      选择空房随机事件并生成待提交的内容
@@ -265,5 +295,5 @@ Assessment/
 
 - 门洞始终开放。尚无开关门、机关、冲刺、主动丢弃遗物或生命值系统。
 - 文字版通过 `help` 和 `look` 查询。地图、设施标记、双视角和 AI 路线显示由桌面版提供。文字版重开需回到入口，输入无效文本会推进一 Tick。
-- 外部 PDDL 和 BFS 都只规划固定门洞；传送和交互由 Prolog 局部决策处理。刷新会使路线缓存失效，遇到移动阻挡也会重新择路，但局部规则无法保证所有局面都能脱离争抢或堵门。
+- 单角色 PDDL 和 BFS 使用固定门洞。协作 PDDL 使用已观察到的遗物目标，规划两名自主 AI 的侦察、拾取和交付。传送和精确坐标移动仍由 Prolog 验证。探索、抢夺和堵门属于实时对局，计划会随目标与位置变化更新。
 - `--seed` 固定随机开局和事件，复现还需使用同一规划后端和行动序列。macOS 和 Linux 的完整运行尚待实测。

@@ -83,7 +83,9 @@ class Player:
         trade = state.get("trade", {})
         intel = trade.get("intel")
         carrying = treasure.get("owner") == "player"
-        chasing = treasure.get("owner") == "ai"
+        owner = treasure.get("owner")
+        enemies = {role["id"] for role in state.get("characters", ()) if role["side"] == "ai"}
+        chasing = owner in (enemies or {"ai"})
         enemy = state.get("enemy")
         enemy_range = distance(pos, enemy) if enemy else float("inf")
         available = set(state["available"])
@@ -150,7 +152,7 @@ def distance(a, b):
     return hypot(a[0]-b[0], a[1]-b[1])
 
 
-def trials(engine, strategy, seeds, external, profile, audit):
+def trials(engine, strategy, seeds, external, profile, audit, match_options):
     total = Counter()
     actions = Counter()
     observed_totals = Counter()
@@ -158,7 +160,7 @@ def trials(engine, strategy, seeds, external, profile, audit):
     longest_same_victim_streak = 0
     started = perf_counter()
     for seed in seeds:
-        state = request(engine, "new", seed=seed, profile=profile)
+        state = request(engine, "new", seed=seed, profile=profile, **match_options)
         player = Player(strategy, seed, state["map"])
         streak = 0
         while state["status"] == "running":
@@ -206,7 +208,21 @@ def main():
     parser.add_argument("--seeds", type=int, default=30)
     parser.add_argument("--profile", choices=("classic", "dungeon"), default="dungeon")
     parser.add_argument("--audit", action="store_true")
+    parser.add_argument("--match-mode", choices=("classic", "challenge", "team"), default="classic")
+    parser.add_argument("--teammate", choices=("seeker", "hunter", "runner"), default="seeker")
+    parser.add_argument("--enemy-strategies", nargs=2, choices=("seeker", "hunter", "runner"))
+    parser.add_argument("--without-coordination", action="store_true")
+    parser.add_argument("--player-strategy", choices=STRATEGIES,
+                        help="Run one opponent strategy instead of all three")
     args = parser.parse_args()
+    if args.seeds < 1:
+        parser.error("--seeds must be positive")
+    if args.enemy_strategies and args.match_mode == "classic":
+        parser.error("--enemy-strategies requires challenge or team")
+    options = dict(match_mode=args.match_mode, teammate=args.teammate,
+                   coordination=not args.without_coordination)
+    if args.enemy_strategies:
+        options["enemy_strategies"] = args.enemy_strategies
     command = [args.swipl, "-q", "-f", "none", "-s", "src/ui_bridge.pl", "-g", "serve", "-t", "halt"]
     if args.audit:
         command[5] = "tests/agent_audit.pl"
@@ -216,9 +232,9 @@ def main():
     with subprocess.Popen(command, cwd=args.project, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           encoding="utf-8") as engine:
         try:
-            for strategy in STRATEGIES:
+            for strategy in (args.player_strategy,) if args.player_strategy else STRATEGIES:
                 stats = trials(engine, strategy, range(1,args.seeds+1),
-                               bool(args.planner_python), args.profile, args.audit)
+                               bool(args.planner_python), args.profile, args.audit, options)
                 print(json.dumps(dict(strategy=strategy, **stats), sort_keys=True), flush=True)
         finally:
             engine.stdin.close()

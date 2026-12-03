@@ -1,39 +1,59 @@
-:- module(relic_rush_round, [resolve_round/5, relic_pickup_status/6, attack_status/5]).
+:- module(relic_rush_round, [resolve_round/5, resolve_round/4, relic_pickup_status/6, attack_status/5]).
 
 :- use_module(config, [game_parameter/2]).
+:- use_module(roster, [actor_side/3, rivals/3, turn_order/3]).
 :- use_module(world_map, [clear_segment/2, in_base/3, within_sight/3, distance/3,
                           cardinal_target/3, on_segment/4, legal_position/2]).
 :- use_module(facilities, [attack_reach/2,
                            safe_relic_drop/3, facility_turn/4, attack_path/4,
                            action_target/3, target_fixture/6]).
 
-resolve_round(Before, PlayerAction, AiAction, After, Events) :-
+resolve_round(Before, Player, Ai, After, Events) :-
+    resolve_round(Before, [player-Player,ai-Ai], After, Events).
+
+resolve_round(Before, Actions, After, Events) :-
+    Before.status == running,
+    valid_actions(Before.actors, Actions),
     Tick is Before.tick+1,
-    memberchk(player-actor(P0, PStun), Before.actors),
-    memberchk(ai-actor(A0, AStun), Before.actors),
-    Treasure0 = Before.treasure,
-    propose_move(player, PlayerAction, PStun, P0, Before, PProposal, PE),
-    propose_move(ai, AiAction, AStun, A0, Before, AProposal, AE),
-    resolve_travel(Tick, travel(P0,PProposal,PE), travel(A0,AProposal,AE), P1, A1),
-    ( delivered(Treasure0, P0, A0, P1, A1, Winner) ->
-        P2 = P1, A2 = A1, Treasure = Treasure0,
-        Hit = none, Interaction = [won(Winner)], Status = won(Winner),
+    turn_order(Before, Tick, Order),
+    maplist(proposal(Before, Actions), Before.actors, Proposals),
+    travel_in_order(Order, Proposals, Travel),
+    ( delivered(Before, Travel, Winner) ->
+        Treasure = Before.treasure, Hit = none, FinalTravel = Travel,
+        Interaction = [won(Winner)], Status = won(Winner),
         Effects = effects{equipment:Before.equipment, consumed:[], opened:[], stuns:[]},
         FacilityEvents = []
-    ; facility_turn(Before, [player-PlayerAction, ai-AiAction], Effects, FacilityEvents),
-      resolve_interaction(Before, Tick, PlayerAction, AiAction, Treasure, Hit, Interaction),
-      cancel_hit_move(Hit, P0, A0, P1, A1, P2, A2),
+    ; facility_turn(Before, Actions, Effects, FacilityEvents),
+      resolve_interaction(Before, Order, Actions, Treasure, Hit, Interaction),
+      cancel_hit_move(Hit, Travel, Proposals, Order, FinalTravel),
       game_parameter(max_ticks, Max),
       ( Tick >= Max -> Status = draw ; Status = running )
     ),
-    next_stun(player, Hit, Effects.stuns, PStun, PlayerStun),
-    next_stun(ai, Hit, Effects.stuns, AStun, AiStun),
-    After = state{actors:[player-actor(P2, PlayerStun), ai-actor(A2, AiStun)],
-                  tick:Tick, status:Status, treasure:Treasure, equipment:Effects.equipment,
-                  consumed:Effects.consumed, opened:Effects.opened},
-    move_outcome(player, PE, P0, PProposal, P1, P2, PlayerEvent),
-    move_outcome(ai, AE, A0, AProposal, A1, A2, AiEvent),
-    append([PlayerEvent, AiEvent, Interaction, FacilityEvents], Events).
+    maplist(actor_after(Hit,Effects.stuns,FinalTravel), Before.actors, Actors),
+    Base = state{actors:Actors, tick:Tick, status:Status, treasure:Treasure,
+                 equipment:Effects.equipment, consumed:Effects.consumed, opened:Effects.opened},
+    ( get_dict(roster, Before, Roster) -> After = Base.put(roster,Roster) ; After = Base ),
+    maplist(travel_event(Travel, FinalTravel), Proposals, MoveEvents),
+    append(MoveEvents, Movement),
+    append([Movement, Interaction, FacilityEvents], Events).
+
+valid_actions(Actors, Actions) :-
+    pairs_keys(Actions, Given),
+    sort(Given, Unique), same_length(Given, Unique),
+    forall(member(Id, Given), memberchk(Id-_, Actors)).
+
+proposal(State, Actions, Actor-actor(From,Stun), Actor-travel(From,To,Event)) :-
+    ( memberchk(Actor-Command, Actions) -> true ; Command = wait ),
+    propose_move(Actor, Command, Stun, From, State, To, Event).
+
+actor_after(Hit, Effects, Travel, Actor-actor(_,Stun), Actor-actor(At,Remaining)) :-
+    memberchk(Actor-travel(_,At,_), Travel),
+    next_stun(Actor, Hit, Effects, Stun, Remaining).
+
+travel_event(Travel, Final, Actor-travel(From,Proposed,Event), Outcome) :-
+    memberchk(Actor-travel(_,BeforeHit,_), Travel),
+    memberchk(Actor-travel(_,End,_), Final),
+    move_outcome(Actor, Event, From, Proposed, BeforeHit, End, Outcome).
 
 propose_move(Actor, move(Target), Stun, Position, State, To, Event) :-
     !,
@@ -48,9 +68,9 @@ propose_move(Actor, Action, Stun, Position, State, To, Event) :-
     ; State.treasure == carried(Actor), game_parameter(portal_carry, false) ->
         To = Position, Event = rejected(Actor, portal_carry)
     ; portal_destination(Target, State.fixtures, Position, Destination) ->
-        once((member(Rival-actor(Other,_), State.actors), Rival \== Actor)),
-        game_parameter(collision_radius, Radius), distance(Other, Destination, Gap),
-        ( Gap < Radius -> To = Position, Event = rejected(Actor, portal_occupied)
+        game_parameter(collision_radius, Radius),
+        ( member(Other-actor(At,_), State.actors), Other \== Actor,
+          distance(At, Destination, Gap), Gap < Radius -> To = Position, Event = rejected(Actor, portal_occupied)
         ; To = Destination, Event = portal )
     ; To = Position, Event = rejected(Actor, no_portal) ).
 propose_move(_, _, _, Position, _, Position, none).
@@ -79,47 +99,63 @@ bounded_step(From, Target, Speed, To) :-
     ; Ratio is Speed/D, on_segment(From, Target, Ratio, To)
     ).
 
-resolve_collision(Tick, P0, A0, P1, A1, Player, Ai) :-
-    ( paths_clear(P0, P1, A0, A1) -> Player = P1, Ai = A1
-    ; 1 is Tick mod 2 ->
-        choose_separate_moves(P0, P1, A0, A1, Player, Ai)
-    ; choose_separate_moves(A0, A1, P0, P1, Ai, Player)
+travel_in_order(Order, Proposals, Travel) :-
+    ( travel_clear(Proposals) -> Travel = Proposals
+    ; maplist(travel_for(Proposals), Order, Ordered),
+      maplist(still_travel, Ordered, Stationary),
+      ( member(_-travel(_,_,portal), Ordered) -> AllowPartial = false ; AllowPartial = true ),
+      ( select_safe_move(Ordered, [], Stationary, Selected) -> true
+      ; AllowPartial == true, select_safe_partial(Ordered, Stationary, Selected) -> true
+      ; Selected = [] ),
+      accept_moves(Ordered, AllowPartial, Selected, Stationary, Travel)
     ).
 
-choose_separate_moves(First0, First1, Second0, Second1, First, Second) :-
-    ( First0 \== First1, paths_clear(First0, First1, Second0, Second0) ->
-        First = First1, Second = Second0
-    ; Second0 \== Second1, paths_clear(First0, First0, Second0, Second1) ->
-        First = First0, Second = Second1
-    ; partial_step(First0,First1,Second0,First) -> Second = Second0
-    ; partial_step(Second0,Second1,First0,Second) -> First = First0
-    ; First = First0, Second = Second0
-    ).
+travel_for(Proposals, Actor, Actor-Travel) :- memberchk(Actor-Travel, Proposals).
+still_travel(Actor-travel(From,_,_), Actor-travel(From,From,none)).
 
-% Jumping does not traverse the intervening map or collide along that line.
-resolve_travel(Tick, travel(P0,P1,PE), travel(A0,A1,AE), Player, Ai) :-
-    ( ( PE == portal ; AE == portal ) ->
-        ( 1 is Tick mod 2 ->
-            portal_collision(travel(P0,P1,PE), travel(A0,A1,AE), Player, Ai)
-        ; portal_collision(travel(A0,A1,AE), travel(P0,P1,PE), Ai, Player) )
-    ; resolve_collision(Tick, P0, A0, P1, A1, Player, Ai) ).
+% 只有可完整执行的移动都受阻时才尝试缩短步长。
+select_safe_move([Actor-travel(From,To,Kind)|Rest], Chosen, Pending, Result) :-
+    ( From \== To,
+      selectchk(Actor-_, Pending, Others),
+      append(Chosen, Others, Occupied),
+      safe_travel(travel(From,To,Kind), Occupied) ->
+        Result = [Actor-travel(From,To,Kind)|Chosen]
+    ; select_safe_move(Rest, Chosen, Pending, Result) ).
 
-portal_collision(travel(F0,F1,FE), travel(S0,S1,SE), First, Second) :-
-    travel_start(FE, F0, F1, FS), travel_start(SE, S0, S1, SS),
-    ( paths_clear(FS,F1,SS,S1) -> First = F1, Second = S1
-    ; paths_clear(FS,F1,S0,S0) -> First = F1, Second = S0
-    ; paths_clear(F0,F0,SS,S1) -> First = F0, Second = S1
-    ; First = F0, Second = S0 ).
+select_safe_partial([Actor-travel(From,To,_)|Rest], Pending, Result) :-
+    ( From \== To, selectchk(Actor-_, Pending, Others),
+      between(1, 9, Back), Ratio is (10-Back)/10,
+      on_segment(From, To, Ratio, End),
+      safe_travel(travel(From,End,none), Others) ->
+        Result = [Actor-travel(From,End,none)]
+    ; select_safe_partial(Rest, Pending, Result) ).
 
+accept_moves([], _, Selected, Stationary, Travel) :-
+    exclude(travel_selected(Selected), Stationary, Unmoved),
+    append(Selected, Unmoved, Travel).
+accept_moves([Actor-Move|Rest], AllowPartial, Selected, Stationary, Travel) :-
+    exclude(travel_selected(Selected), Stationary, Pending),
+    ( memberchk(Actor-_, Selected) -> Next = Selected
+    ; select_safe_move([Actor-Move], Selected, Pending, Next) -> true
+    ; AllowPartial == true, append(Selected,Pending,Occupied),
+      select_safe_partial([Actor-Move], Occupied, [Actor-Part]) -> Next = [Actor-Part|Selected]
+    ; Next = Selected ),
+    accept_moves(Rest, AllowPartial, Next, Stationary, Travel).
+
+travel_selected(Selected, Actor-_) :- memberchk(Actor-_, Selected).
+
+travel_clear([]).
+travel_clear([_-Move|Rest]) :- safe_travel(Move, Rest), travel_clear(Rest).
+
+safe_travel(travel(From,To,Kind), Others) :-
+    travel_start(Kind, From, To, Start),
+    forall(member(_-travel(OtherFrom,OtherTo,OtherKind), Others),
+           ( travel_start(OtherKind, OtherFrom, OtherTo, OtherStart),
+             paths_clear(Start,To,OtherStart,OtherTo) )).
+
+% 传送仅占用落点。
 travel_start(portal, _, Destination, Destination) :- !.
 travel_start(_, From, _, From).
-
-partial_step(From, To, Stationary, Stop) :-
-    From \== To,
-    between(1, 9, Back), Ratio is (10-Back)/10,
-    on_segment(From, To, Ratio, Candidate),
-    paths_clear(From, Candidate, Stationary, Stationary), !,
-    Stop = Candidate.
 
 paths_clear(position(PX, PY), position(QX, QY), position(AX, AY), position(BX, BY)) :-
     X is PX-AX, Y is PY-AY,
@@ -137,27 +173,29 @@ move_outcome(Actor, none, Start, Proposal, End, _, Events) :-
     ( Start == End, Start \== Proposal -> Events = [rejected(Actor, collision)]
     ; Events = [] ).
 
-delivered(carried(player), P0, _, P1, _, player) :- entered_base(player, P0, P1).
-delivered(carried(ai), _, A0, _, A1, ai) :- entered_base(ai, A0, A1).
+delivered(State, Travel, Side) :-
+    State.treasure = carried(Actor),
+    memberchk(Actor-travel(From,To,_), Travel),
+    actor_side(State, Actor, Side), entered_base(Side, From, To).
 
-entered_base(Actor, position(X, Y), position(NX, NY)) :-
-    \+ in_base(Actor, X, Y),
-    once(in_base(Actor, NX, NY)).
+entered_base(Side, position(X, Y), position(NX, NY)) :-
+    \+ in_base(Side, X, Y),
+    once(in_base(Side, NX, NY)).
 
-resolve_interaction(State, Tick, PlayerAction, AiAction, Treasure, Hit, Events) :-
-    Actors = State.actors, Treasure0 = State.treasure,
-    attack_result(player, PlayerAction, State, PAttack),
-    attack_result(ai, AiAction, State, AAttack),
-    pickup_result(player, PlayerAction, Actors, Treasure0, PTake),
-    pickup_result(ai, AiAction, Actors, Treasure0, ATake),
-    append([PAttack, AAttack, PTake, ATake], Attempts),
+resolve_interaction(State, Order, Actions, Treasure, Hit, Events) :-
+    findall(Attempt, (member(Actor-Action, Actions),
+                     attack_result(Actor, Action, State, Result), member(Attempt, Result)), Attacks),
+    findall(Attempt, (member(Actor-Action, Actions),
+                     pickup_result(Actor, Action, State.actors, State.treasure, Result),
+                     member(Attempt,Result)), Takes),
+    append(Attacks, Takes, Attempts),
     include(is_rejection, Attempts, Rejections),
-    ( memberchk(hit(Target, Position), Attempts) ->
+    ( memberchk(hit(Target, Position), Attacks) ->
         Hit = Target, safe_relic_drop(Position, State.fixtures, Drop),
         Treasure = ground(Drop, public), Outcome = [dropped(Hit)]
-    ; pick_first(Tick, Attempts, Picker) ->
+    ; member(Picker, Order), memberchk(take(Picker), Takes) ->
         Hit = none, Treasure = carried(Picker), Outcome = [picked(Picker)]
-    ; Hit = none, Treasure = Treasure0, Outcome = []
+    ; Hit = none, Treasure = State.treasure, Outcome = []
     ),
     append(Rejections, Outcome, Events).
 
@@ -171,10 +209,11 @@ attack_status(Actor, State, Target, To, Status) :-
     Actors = State.actors,
     memberchk(Actor-actor(From, Stun), Actors),
     ( Stun > 0 -> Status = stunned
-    ; State.treasure = carried(Target), Target \== Actor,
-      memberchk(Target-actor(To, _), Actors),
-      memberchk(Actor-Gear, State.equipment) ->
-        attack_reach(Gear, Radius), attack_path(From, To, Radius, Status)
+    ; State.treasure = carried(Target), Target \== Actor ->
+        ( rivals(State, Actor, Target) ->
+            memberchk(Target-actor(To, _), Actors), memberchk(Actor-Gear, State.equipment),
+            attack_reach(Gear, Radius), attack_path(From, To, Radius, Status)
+        ; Status = friendly_target )
     ; Status = no_target
     ).
 
@@ -195,21 +234,22 @@ relic_pickup_status(From, Stun, To, Distance, Radius, Status) :-
     ; clear_segment(From, To) -> Status = ready
     ; Status = blocked ).
 
-pick_first(Tick, Attempts, Actor) :-
-    ( 1 is Tick mod 2 -> Preferred = player ; Preferred = ai ),
-    ( memberchk(take(Preferred), Attempts) -> Actor = Preferred
-    ; once(member(take(Actor), Attempts)) ).
-
 is_rejection(rejected(_, _)).
 
-cancel_hit_move(player, P0, _, _, A1, P0, A1) :- !.
-cancel_hit_move(ai, _, A0, P1, _, P1, A0) :- !.
-cancel_hit_move(none, _, _, P1, A1, P1, A1).
+cancel_hit_move(none, Travel, _, _, Travel) :- !.
+cancel_hit_move(Hit, Travel, Proposals, Order, Final) :-
+    maplist(cancel_travel(Hit), Travel, Stopped),
+    ( travel_clear(Stopped) -> Final = Stopped
+    ; maplist(cancel_travel(Hit), Proposals, Retried),
+      travel_in_order(Order, Retried, Final) ).
+
+cancel_travel(Actor, Actor-travel(From,_,_), Actor-travel(From,From,none)) :- !.
+cancel_travel(_, Move, Move).
 
 next_stun(Actor, Hit, Effects, Before, After) :-
     Remaining is max(0, Before-1),
     ( Actor == Hit -> game_parameter(stun_ticks, HitStun) ; HitStun = 0 ),
-    ( memberchk(potion(Actor,PotionStun), Effects) -> true ; PotionStun = 0 ),
+    findall(Duration, member(potion(Actor,Duration), Effects), Potions), sum_list(Potions, PotionStun),
     ( memberchk(trap(Actor,TrapStun), Effects) -> true ; TrapStun = 0 ),
     % 本轮只递减旧眩晕，陷阱时长从下一次行动开始消耗。
     After is max(TrapStun, Remaining+HitStun+PotionStun).

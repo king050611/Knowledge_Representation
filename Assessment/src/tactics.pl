@@ -1,9 +1,10 @@
 :- module(relic_rush_tactics, [choose_tactic/6, choose_tactic/7, interception/2]).
 
 :- use_module(config, [game_parameter/2]).
+:- use_module(roster, [carrying/1, chasing/1]).
 :- use_module(world_map, [base/3, room_at/3, within_sight/3, distance/3, passage/3,
                           connected/2, cardinal_target/3, clear_segment/2]).
-:- use_module(facilities, [closest_fixture/5, attack_path/4]).
+:- use_module(facilities, [closest_fixture/5, attack_path/4, attack_reach/2]).
 
 choose_tactic(View, Target, Goal, Action, Purpose, Reason) :-
     choose_tactic(View, Target, Goal, Action, Purpose, Reason, _).
@@ -96,7 +97,7 @@ local_approach(View, position(X,Y), Cost) :-
 useful_portal(View, position(X,Y), Action, Reason, Saved, Cost) :-
     get_dict(portals, View, Portals), once(room_at(X,Y,Goal)),
     game_parameter(interaction_radius, Range),
-    ( View.treasure == carried(ai) -> game_parameter(portal_carry, true) ; true ),
+    ( carrying(View) -> game_parameter(portal_carry, true) ; true ),
     member(fixture(Source,portal(Pair,active),Entrance), View.fixtures),
     member(portal_seen(Other,Pair,active,Destination), Portals), Other \== Source,
     Destination = position(PX,PY), once(room_at(PX,PY,Exit)),
@@ -111,9 +112,9 @@ useful_portal(View, position(X,Y), Action, Reason, Saved, Cost) :-
     Saved is Walk-Remaining-Cost, Saved >= 2.
 
 interception(View, Target) :-
-    View.treasure == carried(player), View.enemy = position(X,Y),
+    chasing(View), View.enemy = position(X,Y),
     once(room_at(X,Y,EnemyRoom)), EnemyRoom \== View.room,
-    base(player, Home, _), EnemyRoom \== Home,
+    base(View.enemy_side, Home, _), EnemyRoom \== Home,
     game_parameter(carry_speed, Carry), game_parameter(move_speed, Speed),
     findall(Eta-gate(Entry,Door),
             ( connected(Entry,Home), path(EnemyRoom,Entry,[Home],Route),
@@ -125,7 +126,10 @@ interception(View, Target) :-
     fastest_eta(View.position, View.room, View.enemy, EnemyRoom, Speed, Chase),
     fastest_eta(View.position, View.room, Target, Entry, Speed, Walk),
     interception_eta(View, Target, Entry, Speed, Walk, Intercept),
-    Intercept+2 =< EnemyEta, Intercept+1 < Chase.
+    ( get_dict(strategy,View,hunter) ->
+        attack_reach(View.gear, Radius), Lead is max(1,2-ceiling(Radius/Speed))
+    ; Lead = 2 ),
+    Intercept+Lead =< EnemyEta, Intercept+1 < Chase.
 
 interception_eta(View, Target, Room, Speed, Walk, Eta) :-
     findall(Travel,
@@ -139,7 +143,7 @@ interception_eta(View, Target, Room, Speed, Walk, Eta) :-
     min_list([Walk|Shortcuts], Eta).
 
 actor_speed(View, Speed) :-
-    ( View.treasure == carried(ai) -> game_parameter(carry_speed, Speed)
+    ( carrying(View) -> game_parameter(carry_speed, Speed)
     ; game_parameter(move_speed, Speed) ).
 
 fastest_eta(From, Here, To, Goal, Speed, Eta) :-

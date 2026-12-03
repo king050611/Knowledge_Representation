@@ -1,11 +1,12 @@
 :- module(relic_rush_facilities,
-          [ initial_objects/3, relocate_potion/3, empty_equipment/1, attack_reach/2,
+          [ initial_objects/3, relocate_potion/3, empty_equipment/1, empty_equipment/2, attack_reach/2,
             safe_relic_drop/3, facility_turn/4,
             attack_path/4,
             closest_fixture/5, target_fixture/6, action_target/3
           ]).
 
 :- use_module(config, [game_parameter/2]).
+:- use_module(roster, [rivals/3, turn_order/3]).
 :- use_module(world_map, [distance/3, within_sight/3, clear_segment/2, safe_drop/2, room_at/3, room/2]).
 :- use_module(library(lists), [numlist/3]).
 :- use_module(library(random), [random_member/2, random_permutation/2]).
@@ -72,7 +73,9 @@ potion_clearance(object(_, Kind, X, Y), position(X, Y), Radius) :-
 potion_clearance(potion(X,Y,_), position(X,Y), Radius) :-
     number(X), number(Y), game_parameter(drop_margin, Radius).
 
-empty_equipment([player-gear([],0), ai-gear([],0)]).
+empty_equipment(Equipment) :- empty_equipment([player,ai], Equipment).
+empty_equipment(Actors, Equipment) :- maplist(empty_gear, Actors, Equipment).
+empty_gear(Actor, Actor-gear([],0)).
 
 attack_reach(gear(_,Reach), Radius) :-
     ( Reach > 0 -> game_parameter(boosted_attack_radius, Radius)
@@ -115,18 +118,20 @@ facility_turn(Before, Actions, Result, Events) :-
     maplist(decay, Before.equipment, Equipment),
     Start = effects{equipment:Equipment, consumed:[], opened:[], stuns:[]},
     Tick is Before.tick+1,
-    ( 1 is Tick mod 2 -> Order = [player,ai] ; Order = [ai,player] ),
-    Order = [First,Second],
-    facility_action(First, Actions, Before, Start, Middle, FirstEvents),
-    facility_action(Second, Actions, Before, Middle, Result, SecondEvents),
-    append(FirstEvents, SecondEvents, Events).
+    turn_order(Before, Tick, Order),
+    facility_actions(Order, Actions, Before, Start, Result, Events).
+
+facility_actions([], _, _, State, State, []).
+facility_actions([Actor|Order], Actions, Before, In, Out, Events) :-
+    facility_action(Actor, Actions, Before, In, Next, First),
+    facility_actions(Order, Actions, Before, Next, Out, Rest),
+    append(First, Rest, Events).
 
 decay(Actor-gear(Bag,Reach), Actor-gear(Bag,Remaining)) :-
     Remaining is max(0, Reach-1).
 
 facility_action(Actor, Actions, Before, In, Out, Events) :-
-    memberchk(Actor-Action, Actions),
-    ( facility_command(Action, Kind, Target) ->
+    ( memberchk(Actor-Action, Actions), facility_command(Action, Kind, Target) ->
         memberchk(Actor-actor(Position, Stun), Before.actors),
         ( Stun > 0 -> Out = In, Events = [rejected(Actor, stunned)]
         ; perform(Kind, Target, Actor, Position, Before, In, Out, Events) )
@@ -146,8 +151,9 @@ perform(use(Kind), _, Actor, Position, Before, In, Out, Events) :-
     memberchk(Actor-gear(Bag,Reach), In.equipment),
     ( selectchk(Kind, Bag, Rest) ->
         replace_gear(Actor, gear(Rest,Reach), In.equipment, Used),
-        apply_potion(Kind, Actor, Position, Before, In.put(equipment, Used), Out),
-        Events = [used(Actor, Kind)]
+        ( apply_potion(Kind, Actor, Position, Before, In.put(equipment, Used), Out) ->
+            Events = [used(Actor, Kind)]
+        ; Out = In, Events = [rejected(Actor,no_target)] )
     ; Out = In, Events = [rejected(Actor, no_potion)] ).
 perform(open_chest, Target, Actor, Position, Before, In, Out, Events) :-
     game_parameter(interaction_radius, Radius),
@@ -188,8 +194,10 @@ apply_potion(reach, Actor, _, _, In, Out) :-
     game_parameter(reach_potion_ticks, Duration),
     replace_gear(Actor, gear(Bag,Duration), In.equipment, Equipment),
     Out = In.put(equipment, Equipment).
-apply_potion(stun, Actor, _, Before, In, Out) :-
-    selectchk(Actor-_, Before.actors, [Target-_]),
+apply_potion(stun, Actor, Position, Before, In, Out) :-
+    findall(Gap-Rival, (rivals(Before,Actor,Rival), memberchk(Rival-actor(At,_),Before.actors),
+                       distance(Position,At,Gap)), Choices),
+    keysort(Choices, [_-Target|_]),
     game_parameter(stun_potion_ticks, Duration),
     Out = In.put(stuns, [potion(Target,Duration)|In.stuns]).
 

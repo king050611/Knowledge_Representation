@@ -1,28 +1,37 @@
-:- module(relic_rush_trade, [initial_trade/1, trade_turn/6, trade_view/3, locked_room/2,
+:- module(relic_rush_trade, [initial_trade/1, initial_trade/2, trade_turn/6, trade_turn/5, trade_view/3, locked_room/2,
                             merchant_status/4]).
 
 :- use_module(config, [game_parameter/2]).
+:- use_module(roster, [turn_order/3]).
 :- use_module(world_map, [npc/3, within_sight/3, room_at/3]).
 :- use_module(facilities, [action_target/3, target_fixture/6]).
 
-initial_trade(trade{balances:[player-Gold,ai-Gold], stock:[reach-2,stun-1], lock:none}) :-
-    game_parameter(initial_gold, Gold).
+initial_trade(Trade) :- initial_trade([player,ai], Trade).
+initial_trade(Actors, trade{balances:Balances, stock:[reach-2,stun-1], lock:none}) :-
+    game_parameter(initial_gold, Gold),
+    findall(Actor-Gold, member(Actor,Actors), Balances).
 
 % Transactions run after movement and relic interactions, before environment changes.
 trade_turn(Before, Player, Ai, After, Final, Events) :-
+    trade_turn(Before, [player-Player,ai-Ai], After, Final, Events).
+
+trade_turn(Before, Actions, After, Final, Events) :-
     ( get_dict(trade, Before, Trade) ->
         expire_lock(After, Trade, CurrentTrade),
         Current = After.put(trade, CurrentTrade),
         ( After.status = won(_) -> Final = Current, Events = []
-        ; Actions = [player-Player,ai-Ai],
-          ( 1 is After.tick mod 2 -> Order = Actions ; reverse(Actions, Order) ),
-          Order = [First,Second],
-          transact(First, Before, Current, Half, A),
-          transact(Second, Before, Half, Final, B),
-          append(A, B, Events) )
+        ; turn_order(Before, After.tick, Order),
+          trade_actions(Order, Actions, Before, Current, Final, Events) )
     ; Final = After,
       findall(rejected(Role,trade_unavailable),
-              ( member(Role-Action,[player-Player,ai-Ai]), trade_action(Action) ), Events) ).
+              ( member(Role-Action,Actions), trade_action(Action) ), Events) ).
+
+trade_actions([], _, _, State, State, []).
+trade_actions([Actor|Rest], Actions, Before, In, Out, Events) :-
+    ( memberchk(Actor-Action, Actions) -> transact(Actor-Action, Before, In, Next, First)
+    ; Next = In, First = [] ),
+    trade_actions(Rest, Actions, Before, Next, Out, Later),
+    append(First, Later, Events).
 
 transact(Actor-Action, Before, In, Out, Events) :-
     ( trade_action(Action) ->
