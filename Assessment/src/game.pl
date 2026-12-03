@@ -6,7 +6,7 @@
 :- use_module(adversary, [new_adversary/1, refresh_adversary/2, adversary_feedback/3,
                          adversary_action/7]).
 :- use_module(player, [player_action/3, text_command/2]).
-:- use_module(facilities, [gear_details/5]).
+:- use_module(interaction, [interaction_options/2]).
 :- use_module(config, [game_parameter/2]).
 :- use_module(library(readutil), [read_line_to_string/2]).
 
@@ -20,7 +20,8 @@ prepare_match(Backend, Spawn, Session) :-
     world_snapshot(State),
     observe(player, State, [], PlayerMemory, View),
     observe(ai, State, [], AiMemory, AiView),
-    Session = session{backend:Backend, bot:Bot, player:PlayerMemory, ai:AiMemory,
+    flag(relic_interaction_session, Id, Id+1),
+    Session = session{backend:Backend, bot:Bot, player:PlayerMemory, ai:AiMemory, id:Id,
                       engine:ready, view:View, ai_view:AiView, ai_trace:none, mission:none}.
 
 play_turn(Command, Session, Next, Events) :-
@@ -73,7 +74,6 @@ next_mission(Previous, Intent, _, _, _, Mission) :-
     ; Mission = Previous ).
 
 ai_event(attack, dropped(player)) :- !.
-ai_event(attack, defended(player,_)) :- !.
 ai_event(_, intel_bought(ai)) :- !, fail.
 ai_event(_, Event) :- compound(Event), arg(1, Event, ai).
 
@@ -102,16 +102,14 @@ start :-
     play_console(Session).
 
 commands :-
-    writeln('n/s/e/w | move X Y | take | attack | take_item | use stun/reach/shield/detection | break | guard | inspect | open_chest | teleport | wait | look | help | quit'),
-    writeln('take_coin | gold | shop | buy reach/detection/shield/stun/intel').
+    writeln('n/s/east/w | move X Y | interact/e | attack | use stun/reach | wait | look | help | quit'),
+    writeln('Other commands: take | take_item | take_coin | open_chest | teleport | break | gold | shop | buy PRODUCT').
 
 show(View) :-
     View.gear = gear(Bag,Reach,_),
-    gear_details(View.gear, _, Guard, Shield, _),
     format('Tick ~w  ~w  ~w  treasure=~w  enemy=~w  status=~w~n',
            [View.tick, View.room, View.position, View.treasure, View.enemy, View.status]),
-    format('inventory=~w  stun=~w  reach=~w  guard=~w  shield=~w~n',
-           [Bag, View.stun, Reach, Guard, Shield]).
+    format('inventory=~w  stun=~w  reach=~w~n', [Bag, View.stun, Reach]).
 
 show_services(View) :-
     format('gold=~w  nearby=~w~n', [View.trade.gold,View.trade.services]),
@@ -139,8 +137,27 @@ console_command(help, Session) :- !, commands, play_console(Session).
 console_command(look, Session) :- !, show(Session.view), play_console(Session).
 console_command(gold, Session) :- !, format('gold=~w~n',[Session.view.trade.gold]), play_console(Session).
 console_command(shop, Session) :- !, show_services(Session.view), play_console(Session).
+console_command(interact, Session) :- !,
+    interaction_options(Session.view, Options),
+    ( Options = [option(Action,_,_,ready,false,none)] -> console_command(Action, Session)
+    ; memberchk(option(_,_,_,ready,_,_), Options) ->
+        show_interactions(Options),
+        write('Choose a number or press Enter to cancel: '), flush_output,
+        read_line_to_string(user_input, Line),
+        ( string(Line), number_string(Index, Line), integer(Index), Index > 0,
+          nth1(Index, Options, option(Selected,_,_,ready,_,_)) ->
+            console_command(Selected, Session)
+        ; play_console(Session) )
+    ; ( Options == [] -> writeln('No nearby interaction.') ; show_interactions(Options) ),
+      play_console(Session) ).
 console_command(Command, Session) :-
     play_turn(Command, Session, Next, Events),
     forall(member(Event, Events), writeln(Event)),
     show(Next.view),
     play_console(Next).
+
+show_interactions(Options) :-
+    forall(nth1(Index, Options, option(Action,Type,At,Status,_,Offer)),
+           ( functor(Action, Name, _),
+             format('~w. ~w ~w at ~w [~w]', [Index,Name,Type,At,Status]),
+             ( Offer == none -> true ; format(' ~w', [Offer]) ), nl )).

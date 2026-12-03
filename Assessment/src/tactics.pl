@@ -3,7 +3,7 @@
 :- use_module(config, [game_parameter/2]).
 :- use_module(world_map, [base/3, room_at/3, within_sight/3, distance/3, passage/3,
                           connected/2, cardinal_target/3, clear_segment/2]).
-:- use_module(facilities, [gear_details/5, barrier_clear/3, closest_fixture/5]).
+:- use_module(facilities, [barrier_clear/3, closest_fixture/5, attack_path/5]).
 
 choose_tactic(View, Target, Goal, Action, Purpose, Reason) :-
     choose_tactic(View, Target, Goal, Action, Purpose, Reason, _).
@@ -25,13 +25,6 @@ route_utility(View, Goal, Value) :-
     ; Goal == search -> Value = 4
     ; Value = 7 ).
 
-tactic(View, _, deliver, guard, escape, block_visible_attack, 3, 1, 0) :-
-    threatened(View), gear_details(View.gear, _, 0, 0, _).
-tactic(View, Target, deliver, use(shield), escape, prepare_to_escape, 1, 1, 0) :-
-    View.gear = gear(Bag,_,_), memberchk(shield, Bag),
-    gear_details(View.gear, _, _, 0, _),
-    View.enemy_stun =:= 0, within_sight(View.position, View.enemy, 12),
-    distance(View.position,Target,Gap), Gap > 9, \+ threatened(View).
 tactic(View, Target, _, Action, portal, Reason, Saved, Cost, 0) :-
     useful_portal(View, Target, Action, Reason, Saved, Cost).
 tactic(View, _, search, Action, supply, Reason, Benefit, Cost, 0) :-
@@ -54,18 +47,10 @@ mission_for(_, _, _, none).
 threatened(View) :-
     View.enemy_stun =:= 0,
     game_parameter(boosted_attack_radius, Radius),
-    within_sight(View.position, View.enemy, Radius),
-    barrier_clear(View.fixtures, View.position, View.enemy).
+    attack_path(View.position, View.enemy, Radius, View.fixtures, ready).
 
-supply_action(View, _, take_item, known_safe_item, 3, 1) :-
-    closest_item(View, Kind), memberchk(Kind, [stun,reach,shield,detection]).
-supply_action(View, Bag, use(detection), identify_room_supplies, Count, 1) :-
-    memberchk(detection, Bag),
-    findall(At, (member(fixture(_,item(unknown),At), View.fixtures),
-                 At = position(X,Y), room_at(X,Y,View.room)), Unknown),
-    length(Unknown, Count), Count >= 2.
-supply_action(View, _, inspect, identify_local_item, 1, 1) :-
-    game_parameter(interaction_radius, Radius),
+supply_action(View, _, take_item, take_local_potion, 1, 1) :-
+    game_parameter(pickup_radius, Radius),
     closest_fixture(View.position, Radius, View.interactions, item(unknown), _).
 supply_action(View, _, open_chest, open_local_supply, 3, 2) :-
     game_parameter(interaction_radius, Radius),
@@ -73,15 +58,12 @@ supply_action(View, _, open_chest, open_local_supply, 3, 2) :-
     within_sight(View.position, At, Radius), !.
 supply_action(View, _, move(At), approach_supply, 0, Cost) :-
     member(fixture(_,Kind,At), View.fixtures),
-    ( Kind == chest(closed) ; Kind = item(Type), memberchk(Type,[stun,reach,shield,detection]) ),
+    memberchk(Kind, [chest(closed),item(unknown)]),
     local_approach(View, At, Cost).
 supply_action(View, Bag, buy(Product), merchant_purchase, 2, 1) :-
     get_dict(trade, View, Trade), memberchk(merchant,Trade.ready),
     member(Offer,Trade.offers), Offer.stock > 0, Offer.price =< Trade.gold,
-    Product = Offer.product, \+ memberchk(Product,Bag),
-    ( Product == detection ->
-        member(fixture(_,item(unknown),_),View.fixtures)
-    ; true ).
+    Product = Offer.product, \+ memberchk(Product,Bag).
 supply_action(View, _, move(At), approach_merchant, 1, Cost) :-
     get_dict(trade, View, Trade), Trade.gold >= 2,
     member(service(merchant,_,At),View.services),
@@ -111,10 +93,6 @@ local_approach(View, position(X,Y), Cost) :-
     game_parameter(tactical_budget, Budget), Cost =< Budget,
     once((cardinal_target(View.position,At,Axis), clear_segment(View.position,Axis),
           barrier_clear(View.fixtures,View.position,Axis))).
-
-closest_item(View, Kind) :-
-    game_parameter(pickup_radius, Radius),
-    closest_fixture(View.position, Radius, View.interactions, item(_), fixture(_,item(Kind),_)).
 
 useful_portal(View, position(X,Y), Action, Reason, Saved, Cost) :-
     get_dict(portals, View, Portals), once(room_at(X,Y,Goal)),

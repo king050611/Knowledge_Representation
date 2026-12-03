@@ -2,7 +2,7 @@
 
 :- use_module(config, [game_parameter/2]).
 :- use_module(world_map, [room_at/3, within_sight/3, npc/3]).
-:- use_module(facilities, [gear_details/5]).
+:- use_module(round_rules, [attack_status/5]).
 :- use_module(npc_trade, [trade_view/3]).
 
 observe(Actor, State, Previous, Memory, View) :-
@@ -24,40 +24,42 @@ observe(Actor, State, Previous, Memory, View) :-
     ( Enemy == none -> EnemyStun = 0 ; EnemyStun = RivalStun ),
     visible_relic(State.treasure, Room, Position, Radius, Treasure),
     memberchk(Actor-Gear, State.equipment),
-    gear_details(Gear, _, _, _, Known),
     findall(SourceId-Fixture,
             ( member(Source,State.fixtures), Source = fixture(SourceId,_,_),
-              visible_fixture(Room,Position,Radius,Known,Source,Fixture) ), Observed),
+              visible_fixture(Room,Position,Radius,Source,Fixture) ), Observed),
     pairs_values(Observed, Fixtures),
     maplist(observed_identity, Observed, Interactions),
     foldl(remember_portal, Fixtures, OldPortals, Portals),
     Memory = memory(Types,Portals,Stale),
     trade_view(Actor, State, Trade),
+    ( State.treasure == carried(Rival), visible_from(Room, Position, RivalPosition, Radius) ->
+        attack_status(Actor, State, _, _, Attack)
+    ; Attack = none ),
     findall(service(Service,ServiceRoom,At),
             ( npc(Service,ServiceRoom,At),
               ( memberchk(ServiceRoom-_,Types) ; memberchk(ServiceRoom,Stale) ) ), Services),
     View = view{actor:Actor, position:Position, stun:Stun, room:Room, enemy:Enemy,
                 enemy_stun:EnemyStun, treasure:Treasure, types:Types, fixtures:Fixtures,
                 portals:Portals, stale:Stale, interactions:Interactions,
-                gear:Gear, tick:State.tick, status:State.status, trade:Trade, services:Services}.
+                gear:Gear, tick:State.tick, status:State.status, trade:Trade, services:Services,
+                attack:Attack}.
 
 observed_identity(Id-fixture(_,Kind,At), fixture(Id,Kind,At)).
 
 visible_room_type(trap, item) :- !.
 visible_room_type(Type, Type).
 
-visible_fixture(Room, From, Radius, Known, fixture(Id,item(Kind),At), fixture(unknown,item(Type),At)) :-
-    visible_from(Room, From, At, Radius),
-    ( memberchk(Id, Known) -> Type = Kind ; Type = unknown ).
-visible_fixture(Room, From, Radius, _, fixture(_,barrier(active),At), fixture(unknown,barrier(active),At)) :-
+visible_fixture(Room, From, Radius, fixture(_,item(_),At), fixture(unknown,item(unknown),At)) :-
+    visible_from(Room, From, At, Radius).
+visible_fixture(Room, From, Radius, fixture(_,barrier(active),At), fixture(unknown,barrier(active),At)) :-
     game_parameter(barricade_radius, Size), Range is Radius+Size,
     visible_from(Room, From, At, Range).
-visible_fixture(Room, From, Radius, _, fixture(_,chest(State,_),At), fixture(unknown,chest(State),At)) :-
+visible_fixture(Room, From, Radius, fixture(_,chest(State,_),At), fixture(unknown,chest(State),At)) :-
     visible_from(Room, From, At, Radius).
-visible_fixture(Room, From, Radius, _, fixture(Id,portal(Pair,State),At),
+visible_fixture(Room, From, Radius, fixture(Id,portal(Pair,State),At),
                 fixture(Id,portal(Pair,State),At)) :-
     visible_from(Room, From, At, Radius).
-visible_fixture(Room, From, Radius, _, fixture(Id,coin,At), fixture(Id,coin,At)) :-
+visible_fixture(Room, From, Radius, fixture(Id,coin,At), fixture(Id,coin,At)) :-
     visible_from(Room, From, At, Radius).
 
 previous_memory(memory(Types,Portals,Stale), Types, Portals, Stale) :- !.
@@ -97,7 +99,7 @@ public_events(Events, Public) :-
 
 public_event(dungeon_event(_), dungeon_event) :- !.
 public_event(Event, Event).
-private_event(used(ai, Potion)) :- memberchk(Potion, [reach,shield,detection]).
+private_event(used(ai, reach)).
 private_event(Event) :-
     compound(Event), compound_name_arguments(Event, Name, [ai|_]),
-    memberchk(Name, [rejected,item_taken,trapped,breaking,broke,inspected,guarded,opened,teleported,coin_taken,bought,intel_bought]).
+    memberchk(Name, [rejected,item_taken,trapped,breaking,broke,opened,teleported,coin_taken,bought,intel_bought]).

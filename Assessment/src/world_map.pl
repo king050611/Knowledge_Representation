@@ -14,20 +14,22 @@
             segment_distance/4,
             within_sight/3,
             base/3,
-            in_base/3, map_profile/1, select_map/1, protected_room/1, npc/3
+            in_base/3, map_profile/1, select_map/1, protected_room/1, npc/3, place_npcs/1
           ]).
 
 :- use_module(config, [game_parameter/2]).
+:- use_module(library(random), [random_member/2, random_select/3]).
 
 % room_layout(Room, Column, Row). Rows increase downwards.
-:- dynamic active_map/1.
+:- dynamic active_map/1, npc_room/2.
 :- discontiguous layout/4, home/3.
 active_map(classic).
 
 map_profile(Profile) :- active_map(Profile).
 select_map(Profile) :-
     memberchk(Profile, [classic,dungeon]),
-    retractall(active_map(_)), assertz(active_map(Profile)).
+    retractall(active_map(_)), assertz(active_map(Profile)),
+    retractall(npc_room(_, _)).
 
 room_layout(Room, X, Y) :- active_map(Profile), layout(Profile, Room, X, Y).
 
@@ -44,8 +46,14 @@ protected_room(Room) :- npc(_, Room, _).
 npc(Kind, Room, Position) :-
     active_map(dungeon), npc_room(Kind, Room), room_center(Room, Position).
 
-npc_room(merchant, market).
-npc_room(thief, den).
+place_npcs(RelicRooms) :-
+    findall(Room,
+            ( room_layout(Room, _, _), \+ base(_, Room, _), \+ memberchk(Room, RelicRooms) ),
+            Candidates),
+    random_select(Merchant, Candidates, Remaining),
+    random_member(Thief, Remaining),
+    assertz(npc_room(merchant, Merchant)),
+    assertz(npc_room(thief, Thief)).
 
 layout(classic, room1, 0, 0).
 layout(classic, room2, 0, 1).

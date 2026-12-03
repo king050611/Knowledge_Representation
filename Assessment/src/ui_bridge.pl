@@ -2,9 +2,9 @@
 
 :- use_module(game, [start_match/3, play_turn/4, map_view/1]).
 :- use_module(config, [game_parameter/2]).
-:- use_module(facilities, [attack_reach/2, gear_details/5]).
+:- use_module(facilities, [attack_reach/2]).
+:- use_module(interaction, [interaction_options/2]).
 :- use_module(round_rules, [relic_pickup_status/6]).
-:- use_module(world_map, [within_sight/3]).
 :- use_module(library(http/json)).
 :- use_module(library(readutil), [read_line_to_string/2]).
 
@@ -51,8 +51,7 @@ command(Request, _, Session, Next, Response) :-
     Request.command == turn,
     is_dict(Session),
     requested_mode(Request, Mode),
-    intent(Request.action, Action),
-    play_turn(Action, Session, Next, Events),
+    dispatch_turn(Request.action, Session, Next, Events),
     reply(Next, Events, Mode, Response).
 command(Request, _, Session, Session, Response) :-
     Request.command == view,
@@ -69,6 +68,18 @@ requested_mode(Request, Mode) :-
     ( get_dict(mode, Request, Requested) -> memberchk(Requested, [player,shared]), Mode = Requested
     ; Mode = player ).
 
+dispatch_turn(Data, Session, Next, Events) :-
+    is_dict(Data), get_dict(kind, Data, interact), !,
+    ( Session.view.status == running,
+      get_dict(session, Data, Id), Id == Session.id,
+      get_dict(tick, Data, Tick), Tick == Session.view.tick,
+      get_dict(id, Data, Index), integer(Index), Index > 0,
+      interaction_options(Session.view, Options),
+      nth1(Index, Options, option(Action,_,_,ready,_,_)) -> play_turn(Action, Session, Next, Events)
+    ; Next = Session, Events = [rejected(player,stale_interaction)] ).
+dispatch_turn(Data, Session, Next, Events) :-
+    intent(Data, Action), play_turn(Action, Session, Next, Events).
+
 intent(Data, move(X, Y)) :- is_dict(Data), Data.kind == move, !, X = Data.x, Y = Data.y.
 intent(Data, direction(Direction)) :- is_dict(Data), Data.kind == direction, !,
     Direction = Data.direction.
@@ -83,39 +94,39 @@ reply(Session, Events, Mode, Response) :-
     treasure(View.treasure, Treasure),
     dict_create(Types, rooms, View.types),
     View.gear = gear(Bag, Reach, _),
-    gear_details(View.gear, _, Guard, Shield, _),
     game_parameter(refresh_interval, Interval),
     NextRefresh is (View.tick // Interval + 1)*Interval,
-    game_parameter(max_ticks, Max),
+    game_parameter(max_ticks, Max), game_parameter(inventory_capacity, Capacity),
     ( NextRefresh < Max, View.status == running -> Refresh = NextRefresh ; Refresh = null ),
     action_ranges(View.gear, Ranges),
-    findall(Action, visible_action(View, Guard, Action), Available),
+    interaction_options(View, Options),
+    findall(Json, (nth1(Index, Options, Option), interaction_json(Index, Option, Json)), Interactions),
+    findall(Action, available_action(Options, Action), Available),
     trade_packet(View, Trade),
     maplist(event_json, Events, Messages),
     Base = _{ok:true, tick:View.tick, status:Status, winner:Winner, mode:Mode,
              position:Position, enemy:Enemy, room:View.room, stun:View.stun,
              enemy_stun:View.enemy_stun, treasure:Treasure, types:Types,
-             inventory:Bag, reach:Reach, guard:Guard, shield:Shield, next_refresh:Refresh,
+             inventory:Bag, inventory_capacity:Capacity, reach:Reach,
+             next_refresh:Refresh, attack:View.attack,
              available:Available, stale:View.stale, trade:Trade,
+             interactions:Interactions, interaction_session:Session.id,
              ranges:Ranges, engine:Session.engine, events:Messages},
     visible_packet(Mode, Session, Base, Visible),
     pickup_details(View, Visible, Response).
 
-action_ranges(Gear, _{attack:Attack, pickup:Pickup}) :-
-    attack_reach(Gear, Attack), game_parameter(pickup_radius, Pickup).
+action_ranges(Gear, _{attack:Attack, pickup:Pickup, attack_base:Base, attack_max:Boosted}) :-
+    attack_reach(Gear, Attack), game_parameter(pickup_radius, Pickup),
+    game_parameter(attack_radius, Base), game_parameter(boosted_attack_radius, Boosted).
 
-visible_action(View, Guard, Action) :-
-    View.stun =:= 0, View.status == running,
-    available_action(View, Guard, Action).
+interaction_json(Index, option(Action,Type,At,Status,Confirm,Offer), Packet) :-
+    functor(Action, Name, _), coordinates(At, Position),
+    ( Offer == none -> Details = null ; Details = Offer ),
+    Packet = _{id:Index,action:Name,type:Type,position:Position,status:Status,confirm:Confirm,offer:Details}.
 
-available_action(_, 0, guard).
-available_action(View, _, take_coin) :-
-    game_parameter(pickup_radius, Range),
-    once((member(fixture(_,coin,At),View.fixtures), within_sight(View.position,At,Range))).
-available_action(View, _, Action) :-
-    member(Action-Kind, [inspect-item(unknown),open_chest-chest(closed),teleport-portal(_,active)]),
-    game_parameter(interaction_radius, Range),
-    once((member(fixture(_,Kind,At), View.fixtures), within_sight(View.position,At,Range))).
+available_action(Options, Name) :-
+    member(Name, [take_coin,take_item,open_chest,teleport]),
+    once((member(option(Action,_,_,ready,_,_), Options), functor(Action, Name, _))).
 
 pickup_details(View, Packet, Response) :-
     Treasure = Packet.treasure,
@@ -203,15 +214,14 @@ event_json(Event, Message) :-
 known_event_json(Kind, _{kind:Kind}) :- memberchk(Kind, [dungeon_event,refreshed]).
 known_event_json(Event, _{kind:Kind, actor:Actor}) :-
     compound(Event), compound_name_arguments(Event, Kind, [Actor]),
-    memberchk(Kind, [guarded,opened,teleported,dropped,picked,won,trapped,breaking,broke]).
-known_event_json(defended(Actor,Defense), _{kind:defended, actor:Actor, defense:Defense}).
+    memberchk(Kind, [opened,teleported,dropped,picked,won,trapped,breaking,broke]).
 known_event_json(rejected(Actor, Reason), _{kind:rejected, actor:Actor, reason:Reason}).
 known_event_json(coin_taken(Actor,Amount), _{kind:coin_taken, actor:Actor, amount:Amount}).
 known_event_json(bought(Actor,Product), _{kind:bought, actor:Actor, product:Product}).
 known_event_json(intel_bought(Actor), _{kind:intel_bought, actor:Actor}).
 known_event_json(Event, _{kind:Kind, actor:Actor, potion:Potion}) :-
     compound(Event), compound_name_arguments(Event, Kind, [Actor,Potion]),
-    memberchk(Kind, [inspected,item_taken,used]).
+    memberchk(Kind, [item_taken,used]).
 
 trade_packet(View, Packet) :-
     Trade = View.trade,

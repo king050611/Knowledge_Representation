@@ -87,17 +87,16 @@ class Player:
         enemy = state.get("enemy")
         enemy_range = distance(pos, enemy) if enemy else float("inf")
         available = set(state["available"])
-        close_fixtures = [f for f in state["fixtures"] if distance(pos, f["position"]) <= 6]
-        items = [f for f in close_fixtures if f["kind"] == "potion"]
+        ranges = state["ranges"]
         bag = state["inventory"]
         ready = state.get("pickup", {}).get("status") == "ready"
-        can_attack = chasing and enemy_range <= state["ranges"]["attack"]
+        can_attack = chasing and enemy_range <= ranges["attack"] and state.get("attack", "none") in {"none", "ready"}
         if self.strategy == "random":
             candidates = ["wait"]
             candidates += [self.advance(state, room, self.centers[room]) for room in self.edges[state["room"]]]
-            candidates.extend(sorted(available - {"teleport"}))
+            candidates.extend(sorted(available & {"open_chest", "take_coin"}))
             candidates.extend({"kind": "use", "potion": potion} for potion in sorted(set(bag)))
-            if items and len(bag) < 2:
+            if "take_item" in available and len(bag) < 2:
                 candidates.append("take_item")
             if ready:
                 candidates.append("take")
@@ -109,9 +108,6 @@ class Player:
         if can_attack:
             return "attack"
         if carrying:
-            if self.strategy == "tactical" and enemy_range <= 7 and not state["enemy_stun"]:
-                if "guard" in available and not state["shield"]:
-                    return "guard"
             home = self.bases["player"]
             return self.advance(state, home, self.centers[home])
         if chasing and enemy:
@@ -135,12 +131,8 @@ class Player:
                         return {"kind":"buy", "product":product}
             if "take_coin" in available:
                 return "take_coin"
-            if len(bag) < 2 and items:
-                item = min(items, key=lambda f: distance(pos, f["position"]))
-                if item["potion"] not in {"trap", "unknown"}:
-                    return "take_item"
-                if "inspect" in available:
-                    return "inspect"
+            if len(bag) < 2 and "take_item" in available:
+                return "take_item"
             if len(bag) < 2 and "open_chest" in available:
                 return "open_chest"
             if "teleport" in available and self.rng.random() < 0.15:

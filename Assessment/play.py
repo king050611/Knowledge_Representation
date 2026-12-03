@@ -31,16 +31,12 @@ BARRIER = "#e39a62"
 FONT = "Microsoft YaHei UI" if os.name == "nt" else "TkDefaultFont"
 MOVEMENT_KEYS = {"w": "n", "up": "n", "s": "s", "down": "s",
                  "a": "w", "left": "w", "d": "e", "right": "e"}
-POTIONS = {"stun": "眩晕", "reach": "射程", "shield": "护盾", "detection": "洞察",
-           "trap": "陷阱", "unknown": "未知"}
-TACTICAL_CONTROLS = (("q", "guard", "防御"), ("i", "inspect", "鉴定"),
-                     ("c", "open_chest", "开宝箱"), ("t", "teleport", "传送"),
-                     ("k", "take_coin", "拾金币"))
-BASIC_CONTROLS = (("e", "take", "拾取宝物 E"), ("f", "attack", "攻击 F"),
-                  ("g", "take_item", "拾取药剂 G"), ("b", "break", "拆挡板 B · 连续两轮"),
-                  ("space", "wait", "等待 空格"))
-ACTION_KEYS = {key: action for key, action, _ in BASIC_CONTROLS + TACTICAL_CONTROLS}
-POTION_KEYS = dict(zip("1234", ("stun", "reach", "shield", "detection")))
+POTIONS = {"stun": "眩晕", "reach": "射程", "unknown": "未知"}
+ACTION_KEYS = {"f": "attack", "space": "wait"}
+ACTION_NAMES = {"take": "拾取宝物", "attack": "攻击", "take_item": "拾取药剂", "break": "拆挡板",
+                "wait": "等待", "use": "使用药剂", "open_chest": "开启宝箱",
+                "teleport": "使用传送门", "buy": "购买", "take_coin": "拾取金币", "private": "私人行动"}
+POTION_KEYS = {"1": "stun", "2": "reach"}
 
 
 class Engine:
@@ -289,6 +285,8 @@ class GameWindow:
         self.held_keys = {}
         self.pending_direction = None
         self.move_timer = None
+        self.interact_held = False
+        self.interaction_menu = None
         window.title("Relic Rush · 夺宝竞速")
         window.configure(bg=BACKGROUND)
         window.geometry("1030x770")
@@ -317,13 +315,12 @@ class GameWindow:
         self.label(sidebar, "虚线攻击 · 蓝圈拾取 · 紫环传送门", MUTED, 9).pack(anchor="w")
         controls = tk.Frame(sidebar, bg=PANEL)
         controls.pack(fill="x", pady=(10, 9))
-        basic = {action: self.action_button(controls, action, name) for _, action, name in BASIC_CONTROLS}
-        self.take_button, self.attack_button = basic["take"], basic["attack"]
-        self.action_buttons = tuple(basic.values())
-        self.tactical_buttons = {action: self.action_button(controls, action, f"{name} {key.upper()}")
-                                 for key, action, name in TACTICAL_CONTROLS}
+        self.interact_button = self.button(controls, "交互 E", self.interact)
+        self.attack_button = self.action_button(controls, "attack", "攻击 F")
+        self.wait_button = self.action_button(controls, "wait", "等待 空格")
+        self.action_buttons = (self.interact_button, self.attack_button, self.wait_button)
         controls.columnconfigure((0, 1), weight=1)
-        for index, button in enumerate((*self.action_buttons, *self.tactical_buttons.values())):
+        for index, button in enumerate(self.action_buttons):
             button.grid(row=index//2, column=index%2, sticky="ew", padx=2, pady=2)
         inventory = tk.Frame(sidebar, bg=PANEL)
         inventory.pack(fill="x", pady=(0, 8))
@@ -336,8 +333,6 @@ class GameWindow:
             self.potion_buttons[kind] = (button, name)
         self.new_button = self.button(sidebar, "重新开局", self.new, primary=True)
         self.new_button.pack(fill="x")
-        self.shop_button = self.button(sidebar, "交易 H", self.open_shop)
-        self.shop_button.pack(fill="x", pady=(3,0))
         self.engine_label = self.label(sidebar, "", MUTED, 10)
         self.engine_label.pack(anchor="w", pady=(12, 8))
         self.ai_detail = self.label(sidebar, "", RIVAL, 9)
@@ -373,7 +368,7 @@ class GameWindow:
         return self.button(parent, name, lambda: self.turn(action))
 
     def new(self):
-        if not self.busy:
+        if not self.busy and self.interaction_menu is None:
             self.clear_keys()
             self.history.delete(0, tk.END)
             request = {"command": "new", "profile": self.profile}
@@ -382,11 +377,11 @@ class GameWindow:
             self.send(request)
 
     def turn(self, action):
-        if self.state and self.state["status"] == "running" and not self.busy:
+        if self.state and self.state["status"] == "running" and not self.busy and self.interaction_menu is None:
             self.send({"command": "turn", "action": action})
 
     def toggle_mode(self):
-        if self.state is not None and not self.busy:
+        if self.state is not None and not self.busy and self.interaction_menu is None:
             self.clear_keys()
             mode = "player" if self.mode == "shared" else "shared"
             self.send({"command": "view", "mode": mode})
@@ -397,40 +392,99 @@ class GameWindow:
     def use_potion(self, kind):
         self.turn({"kind": "use", "potion": kind})
 
-    def open_shop(self):
-        if self.busy or not self.state or self.state["status"] != "running":
+    def interact(self):
+        if self.busy or not self.state or self.state["status"] != "running" or self.interaction_menu is not None:
             return
+        options = self.state["interactions"]
+        if not options:
+            self.log("附近没有可交互对象")
+            return
+        if not any(option["status"] == "ready" or option["confirm"] for option in options):
+            reasons = dict.fromkeys(event_message({"kind": "rejected", "reason": option["status"]})
+                                    for option in options)
+            self.log(" · ".join(reasons))
+            return
+        if len(options) == 1 and not options[0]["confirm"]:
+            self.submit_interaction(options[0], self.state)
+            return
+        self.choose_interaction(options)
+
+    def submit_interaction(self, option, state):
+        self.turn({"kind": "interact", "id": option["id"], "tick": state["tick"],
+                   "session": state["interaction_session"]})
+
+    def choose_interaction(self, options):
         self.clear_keys()
-        trade = self.state.get("trade", {})
+        state = self.state
         popup = tk.Toplevel(self.window)
-        popup.title("交易")
+        self.interaction_menu = popup
+        popup.title("附近可交互对象")
         popup.configure(bg=PANEL, padx=16, pady=14)
         popup.transient(self.window)
+        if any(option["offer"] for option in options):
+            gold = state["trade"]["gold"]
+            bag = f"{len(state['inventory'])}/{state['inventory_capacity']}"
+            self.label(popup, f"金币 {gold} · 背包 {bag}", TEXT, 11, True).pack(anchor="w", pady=(0, 8))
+        choices = tk.Listbox(popup, bg=FLOOR, fg=TEXT, selectbackground="#365070",
+                             font=(FONT, 10), exportselection=False, width=52, height=min(len(options), 9))
+        choices.pack(fill="both", expand=True)
+        for option in options:
+            choices.insert(tk.END, interaction_label(option, detailed=True))
+        footer = tk.Frame(popup, bg=PANEL)
+        footer.pack(fill="x", pady=(8, 0))
+
+        def selected():
+            indices = choices.curselection()
+            return options[indices[0]] if indices else None
+
+        def dismiss(_event=None):
+            if self.interaction_menu is popup:
+                self.interaction_menu = None
+                self.board.delete("interaction_target")
+                popup.destroy()
+                self.window.focus_set()
+            return "break"
+
+        def confirm(_event=None):
+            if self.interaction_menu is popup and (option := selected()) and option["status"] == "ready":
+                dismiss()
+                self.submit_interaction(option, state)
+            return "break"
+
+        def highlight(_event=None):
+            option = selected()
+            confirm_button.config(state="normal" if option and option["status"] == "ready" else "disabled")
+            self.board.delete("interaction_target")
+            if option:
+                x, y = self.board.point(*option["position"])
+                self.board.create_oval(x-14, y-14, x+14, y+14, outline=RELIC, width=2, tags="interaction_target")
+
+        confirm_button = self.button(footer, "确认 Enter", confirm, primary=True)
+        confirm_button.pack(side="left", fill="x", expand=True)
+        self.button(footer, "取消 Esc", dismiss).pack(side="right", fill="x", expand=True, padx=(8, 0))
+        choices.bind("<<ListboxSelect>>", highlight)
+        choices.bind("<Double-Button-1>", confirm)
+        popup.bind("<Return>", confirm)
+        popup.bind("<Escape>", dismiss)
+        popup.bind("<KeyRelease>", self.on_key_release)
+        popup.protocol("WM_DELETE_WINDOW", dismiss)
+        first = next((index for index, option in enumerate(options) if option["status"] == "ready"), 0)
+        choices.selection_set(first)
+        choices.activate(first)
+        choices.see(first)
+        highlight()
         popup.grab_set()
-        self.label(popup, f"金币 {trade.get('gold', 0)}", TEXT, 12, True).pack(anchor="w")
-        ready = trade.get("ready", ())
-        offers = list(trade.get("offers", ()))
-        if "thief" in trade.get("services", ()):
-            offers.append({"product":"intel", "price":trade["intel_price"], "stock":1})
-        if not offers:
-            self.label(popup, "靠近商人或窃贼查看服务。", MUTED).pack(anchor="w", pady=6)
-
-        def buy(product):
-            popup.destroy()
-            self.turn({"kind":"buy", "product":product})
-
-        for offer in offers:
-            product, price = offer["product"], offer["price"]
-            service = "thief" if product == "intel" else "merchant"
-            name = "遗物情报" if product == "intel" else POTIONS.get(product, product) + "药剂"
-            stock = "" if product == "intel" else f" · 库存 {offer['stock']}"
-            button = self.button(popup, f"{name} · {price} 金币{stock}", lambda p=product: buy(p))
-            button.config(state="normal" if service in ready and offer["stock"] > 0 else "disabled")
-            button.pack(fill="x", pady=2)
-        self.button(popup, "关闭", popup.destroy).pack(fill="x", pady=(6,0))
+        choices.focus_set()
 
     def on_key(self, event):
         key = event.keysym.lower()
+        if self.interaction_menu is not None:
+            return "break"
+        if key == "e":
+            if not self.interact_held:
+                self.interact_held = True
+                self.interact()
+            return "break"
         if key in MOVEMENT_KEYS:
             if key not in self.held_keys:
                 self.held_keys[key] = MOVEMENT_KEYS[key]
@@ -441,9 +495,6 @@ class GameWindow:
         if key in ACTION_KEYS:
             self.turn(ACTION_KEYS[key])
             return "break"
-        if key == "h":
-            self.open_shop()
-            return "break"
         if key in POTION_KEYS:
             self.use_potion(POTION_KEYS[key])
             return "break"
@@ -453,7 +504,10 @@ class GameWindow:
         return None
 
     def on_key_release(self, event):
-        self.held_keys.pop(event.keysym.lower(), None)
+        key = event.keysym.lower()
+        self.held_keys.pop(key, None)
+        if key == "e":
+            self.interact_held = False
 
     def clear_keys(self, _event=None):
         self.held_keys.clear()
@@ -495,9 +549,6 @@ class GameWindow:
         active = self.state is not None and self.state["status"] == "running" and not self.busy
         for button in self.action_buttons:
             button.config(state="normal" if active else "disabled")
-        available = self.state.get("available", ()) if self.state else ()
-        for action, button in self.tactical_buttons.items():
-            button.config(state="normal" if active and action in available else "disabled")
         bag = self.state.get("inventory", []) if self.state else []
         for kind, (button, name) in self.potion_buttons.items():
             count = bag.count(kind)
@@ -517,7 +568,9 @@ class GameWindow:
         self.tick.config(text=f"Tick {state['tick']} · 剩余 {remaining}{next_refresh}")
         ranges = state["ranges"]
         self.attack_button.config(text=f"攻击 F · {ranges['attack']:g}")
-        self.take_button.config(text=f"拾取宝物 E · {ranges['pickup']:g}")
+        options = state["interactions"]
+        hint = interaction_label(options[0]) if len(options) == 1 else "附近交互" if options else "交互"
+        self.interact_button.config(text=f"{hint} E")
         treasure = state["treasure"]
         titles = {"ground": "发现宝物", "unknown": "寻找宝物"}
         title = titles.get(treasure["kind"], "你携带宝物" if treasure.get("owner") == "player" else "AI 携带宝物")
@@ -530,8 +583,7 @@ class GameWindow:
         self.title.config(text=title)
         coordinates = "，".join(f"{coordinate:.1f}" for coordinate in state["position"])
         effects = []
-        for field, label in (("stun", "眩晕"), ("reach", "射程提升"),
-                             ("guard", "防御冷却"), ("shield", "护盾")):
+        for field, label in (("stun", "眩晕"), ("reach", "射程提升")):
             if state.get(field):
                 effects.append(f"{label} {state[field]}")
         trade = state.get("trade", {})
@@ -542,9 +594,14 @@ class GameWindow:
         if effects:
             details.append(" · ".join(effects))
         if state["status"] == "running" and (pickup := state.get("pickup")):
-            hint = {"ready": "按 E 拾取", "out_of_range": "点击金标靠近",
-                    "blocked": "拾取路径被挡住", "stunned": "眩晕中，暂时无法拾取"}[pickup["status"]]
-            details.extend((f"距宝物 {pickup['distance']:.2f} · 拾取范围 {pickup['radius']:g}", hint))
+            details.append(f"距宝物 {pickup['distance']:.2f} · 拾取范围 {pickup['radius']:g}")
+        if state["status"] == "running" and state["attack"] != "none":
+            details.append("按 F 攻击持宝者" if state["attack"] == "ready" else
+                           event_message({"kind": "rejected", "reason": state["attack"]}))
+        if not options and state["status"] == "running" and trade.get("npcs"):
+            nearby = next((npc for npc in trade["npcs"] if npc["room"] == state["room"]), None)
+            if nearby:
+                details.append("靠近 NPC 后按 E 交易")
         self.detail.config(text="\n".join(details), justify="left")
         engine = {"pddl": "Pyperplan", "local": "本地路径规划", "ready": "待规划"}.get(state["engine"], state["engine"])
         self.engine_label.config(text=f"AI · {engine}")
@@ -575,10 +632,9 @@ def ai_summary(ai):
                "private": "私人行动"}.get(trace["purpose"], trace["purpose"])
     lines.append(f"目标 {purpose} · {trace['goal']}")
     reason = {"advance_to_goal": "沿路线接近目标", "immediate_delivery": "本轮可进己方基地",
-              "shorter_known_route": "已知传送门能缩短路线", "block_visible_attack": "防御附近的对手",
-              "prepare_to_escape": "使用护盾后撤离", "available_interaction": "当前可直接交互",
-              "identify_local_item": "先鉴定附近药剂", "identify_room_supplies": "鉴定房内补给",
-              "known_safe_item": "拾取已鉴定的补给", "open_local_supply": "取得宝箱补给",
+              "shorter_known_route": "已知传送门能缩短路线",
+              "available_interaction": "当前可直接交互", "take_local_potion": "拾取附近药剂",
+              "open_local_supply": "取得宝箱补给",
               "cannot_act": "眩晕中", "no_destination": "没有可选目标",
               "avoid_blocked_step": "换一步绕开连续受阻的位置",
               "approach_supply": "接近值得获取的补给", "approach_portal": "接近已知捷径",
@@ -592,10 +648,7 @@ def ai_summary(ai):
         move = "移动未完成" if trace["from"] == trace["to"] else f"移动到 {x:.0f}, {y:.0f}"
         lines.append(f"本轮 {move}")
     else:
-        name = {"take": "拾取宝物", "attack": "攻击", "take_item": "拾取药剂", "break": "拆挡板",
-                "wait": "等待", "use": "使用药剂", "guard": "防御", "inspect": "鉴定",
-                "open_chest": "开宝箱", "teleport": "传送", "buy":"购买",
-                "take_coin":"拾金币", "private":"私人行动"}.get(action["kind"], action["kind"])
+        name = ACTION_NAMES.get(action["kind"], action["kind"])
         lines.append(f"本轮 {name}")
     if trace["route"]:
         lines.append("路线 " + " → ".join(trace["route"]))
@@ -604,11 +657,26 @@ def ai_summary(ai):
     return "\n".join(lines)
 
 
+def interaction_label(option, detailed=False):
+    action, kind, offer = option["action"], option["type"], option["offer"]
+    if offer:
+        name = "购买遗物情报" if kind == "intel" else f"购买{POTIONS[kind]}药剂"
+        if detailed:
+            name += f" · {offer['price']} 金币"
+            name += f" · 锁定 {offer['duration']} Tick" if kind == "intel" else f" · 库存 {offer['stock']}"
+    else:
+        name = f"拾取{POTIONS[kind]}药剂" if action == "take_item" else ACTION_NAMES[action]
+        if detailed:
+            x, y = option["position"]
+            name += f" · ({x:g}, {y:g})"
+    if detailed and option["status"] != "ready":
+        name += " · " + event_message({"kind": "rejected", "reason": option["status"]})
+    return name
+
+
 def event_message(event):
     kind = event["kind"]
     who = "你" if event.get("actor") == "player" else "AI"
-    if kind == "inspected":
-        return f"{who}鉴定了{POTIONS.get(event['potion'], '未知')}药剂"
     if kind == "coin_taken":
         return f"{who}取得 {event['amount']} 金币"
     if kind == "bought":
@@ -616,27 +684,28 @@ def event_message(event):
     if kind == "intel_bought":
         return "已获得私有遗物情报，所在房间暂时停止换位"
     description = {"refreshed": "空房发生换位", "dungeon_event": "地下城的空房发生变化",
-                   "defended": f"{who}挡下了攻击", "guarded": f"{who}进入防御",
                    "opened": f"{who}开启宝箱", "teleported": f"{who}通过传送门",
-                   "picked": f"{who}取得宝物", "dropped": f"{who}被击中，宝物已落地",
+                   "picked": f"{who}取得宝物", "dropped": "攻击命中，AI 掉落宝物" if who == "AI" else "你被击中，宝物已落地",
                    "won": f"{who}带回了宝物", "trapped": "触发伪装药剂陷阱",
-                   "breaking": "正在拆挡板，再按一次 B", "broke": "挡板已拆除"}
+                   "breaking": "正在拆挡板，继续交互一次", "broke": "挡板已拆除"}
     if kind in description:
         return description[kind]
     if kind in {"item_taken", "used"}:
         potion = POTIONS.get(event["potion"], "未知") + "药剂"
         return who + ("拾取了" if kind == "item_taken" else "使用了") + potion
     return {"wall": "路线受墙体阻挡", "collision": "移动发生冲突", "stunned": "眩晕中",
-            "barrier": "挡板阻挡 · 可绕行或用 B 拆除", "no_item": "靠近药剂再拾取",
+            "barrier": "挡板阻挡 · 可绕行或按 E 拆除", "no_item": "所选药剂当前不可拾取",
             "no_barrier": "靠近挡板再拆除", "bag_full": "药剂背包已满",
-            "no_potion": "没有这类药剂", "guard_cooldown": "防御尚在冷却",
+            "no_potion": "没有这类药剂", "stale_interaction": "交互目标已变化，请重新按 E",
+            "attack_out_of_range": "持宝者超出攻击范围", "attack_wall": "攻击被墙体阻挡",
+            "attack_blocked": "攻击路径受阻", "blocked": "拾取路径被挡住",
             "item_contested": "这瓶药剂已被对手抢先拾取",
             "no_coin":"附近没有金币", "coin_contested":"金币已被抢先拾取",
             "merchant_out_of_range":"超出商人交易范围", "thief_out_of_range":"超出窃贼交易范围",
             "sold_out":"药剂已售罄", "insufficient_gold":"金币不足",
             "intel_unavailable":"遗物情报当前不可购买", "unknown_product":"商品不存在",
             "trade_unavailable":"经典地图没有交易服务",
-            "no_unknown_item": "附近没有可鉴定药剂", "no_closed_chest": "附近没有未开的宝箱",
+            "no_closed_chest": "附近没有未开的宝箱",
             "no_portal": "附近没有可用传送门", "portal_occupied": "传送落点当前不可用",
             "portal_blocked": "本轮传送受阻", "portal_carry": "持宝时无法传送",
             "no_relic": "附近没有可拾取的宝物", "no_target": "攻击范围内没有可命中的持宝者"}.get(

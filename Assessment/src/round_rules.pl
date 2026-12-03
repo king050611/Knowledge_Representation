@@ -1,10 +1,11 @@
-:- module(relic_rush_round, [resolve_round/5, relic_pickup_status/6]).
+:- module(relic_rush_round, [resolve_round/5, relic_pickup_status/6, attack_status/5]).
 
 :- use_module(config, [game_parameter/2]).
 :- use_module(world_map, [clear_segment/2, in_base/3, within_sight/3, distance/3,
                           cardinal_target/3, on_segment/4, legal_position/2]).
 :- use_module(facilities, [attack_reach/2, barrier_clear/3, stop_at_barrier/4,
-                           safe_relic_drop/3, facility_turn/4, defend_hit/5, closest_fixture/5]).
+                           safe_relic_drop/3, facility_turn/4, attack_path/5,
+                           action_target/3, target_fixture/6]).
 
 resolve_round(Before, PlayerAction, AiAction, After, Events) :-
     Tick is Before.tick+1,
@@ -19,9 +20,8 @@ resolve_round(Before, PlayerAction, AiAction, After, Events) :-
         Hit = none, Interaction = [won(Winner)], Status = won(Winner),
         Effects = effects{equipment:Before.equipment, consumed:[], broken:[], opened:[], stuns:[]},
         FacilityEvents = []
-    ; facility_turn(Before, [player-PlayerAction, ai-AiAction], Facilities, FacilityEvents),
-      resolve_interaction(Before, Tick, PlayerAction, AiAction, Facilities, Effects,
-                          Treasure, Hit, Interaction),
+    ; facility_turn(Before, [player-PlayerAction, ai-AiAction], Effects, FacilityEvents),
+      resolve_interaction(Before, Tick, PlayerAction, AiAction, Treasure, Hit, Interaction),
       cancel_hit_move(Hit, P0, A0, P1, A1, P2, A2),
       game_parameter(max_ticks, Max),
       ( Tick >= Max -> Status = draw ; Status = running )
@@ -42,12 +42,12 @@ propose_move(Actor, move(Target), Stun, Position, State, To, Event) :-
       movement_step(Position, Target, Speed, State.fixtures, To, Blocked),
       ( Blocked == none -> Event = none ; Event = rejected(Actor, Blocked) )
     ).
-propose_move(Actor, teleport, Stun, Position, State, To, Event) :-
-    !,
+propose_move(Actor, Action, Stun, Position, State, To, Event) :-
+    action_target(Action, teleport, Target), !,
     ( Stun > 0 -> To = Position, Event = rejected(Actor, stunned)
     ; State.treasure == carried(Actor), game_parameter(portal_carry, false) ->
         To = Position, Event = rejected(Actor, portal_carry)
-    ; portal_destination(State.fixtures, Position, Destination) ->
+    ; portal_destination(Target, State.fixtures, Position, Destination) ->
         once((member(Rival-actor(Other,_), State.actors), Rival \== Actor)),
         game_parameter(collision_radius, Radius), distance(Other, Destination, Gap),
         ( Gap < Radius -> To = Position, Event = rejected(Actor, portal_occupied)
@@ -55,11 +55,11 @@ propose_move(Actor, teleport, Stun, Position, State, To, Event) :-
     ; To = Position, Event = rejected(Actor, no_portal) ).
 propose_move(_, _, _, Position, _, Position, none).
 
-portal_destination(Fixtures, From, Destination) :-
+portal_destination(Target, Fixtures, From, Destination) :-
     game_parameter(interaction_radius, Radius),
-    closest_fixture(From, Radius, Fixtures, portal(_,active),
+    target_fixture(Target, From, Radius, Fixtures, portal(_,active),
                     fixture(Source,portal(Selected,active),_)),
-    member(fixture(Target,portal(Selected,active),Destination), Fixtures), Target \== Source,
+    member(fixture(Exit,portal(Selected,active),Destination), Fixtures), Exit \== Source,
     Destination = position(X,Y), legal_position(X,Y), \+ in_base(_,X,Y),
     barrier_clear(Fixtures, Destination, Destination), !.
 
@@ -147,7 +147,7 @@ entered_base(Actor, position(X, Y), position(NX, NY)) :-
     \+ in_base(Actor, X, Y),
     once(in_base(Actor, NX, NY)).
 
-resolve_interaction(State, Tick, PlayerAction, AiAction, Facilities, Effects, Treasure, Hit, Events) :-
+resolve_interaction(State, Tick, PlayerAction, AiAction, Treasure, Hit, Events) :-
     Actors = State.actors, Treasure0 = State.treasure,
     attack_result(player, PlayerAction, State, PAttack),
     attack_result(ai, AiAction, State, AAttack),
@@ -156,30 +156,30 @@ resolve_interaction(State, Tick, PlayerAction, AiAction, Facilities, Effects, Tr
     append([PAttack, AAttack, PTake, ATake], Attempts),
     include(is_rejection, Attempts, Rejections),
     ( memberchk(hit(Target, Position), Attempts) ->
-        defend_hit(Target, State, Facilities, Effects, Defense),
-        ( Defense == none ->
-            Hit = Target, safe_relic_drop(Position, State.fixtures, Drop),
-            Treasure = ground(Drop, public), Outcome = [dropped(Hit)]
-        ; Hit = none, Treasure = Treasure0, Outcome = [defended(Target,Defense)] )
+        Hit = Target, safe_relic_drop(Position, State.fixtures, Drop),
+        Treasure = ground(Drop, public), Outcome = [dropped(Hit)]
     ; pick_first(Tick, Attempts, Picker) ->
-        Effects = Facilities, Hit = none, Treasure = carried(Picker), Outcome = [picked(Picker)]
-    ; Effects = Facilities, Hit = none, Treasure = Treasure0, Outcome = []
+        Hit = none, Treasure = carried(Picker), Outcome = [picked(Picker)]
+    ; Hit = none, Treasure = Treasure0, Outcome = []
     ),
     append(Rejections, Outcome, Events).
 
 attack_result(Actor, attack, State, Result) :-
     !,
+    attack_status(Actor, State, Target, To, Status),
+    ( Status == ready -> Result = [hit(Target, To)] ; Result = [rejected(Actor,Status)] ).
+attack_result(_, _, _, []).
+
+attack_status(Actor, State, Target, To, Status) :-
     Actors = State.actors,
     memberchk(Actor-actor(From, Stun), Actors),
-    ( Stun > 0 -> Result = [rejected(Actor, stunned)]
+    ( Stun > 0 -> Status = stunned
     ; State.treasure = carried(Target), Target \== Actor,
       memberchk(Target-actor(To, _), Actors),
-      memberchk(Actor-Gear, State.equipment), attack_reach(Gear, Radius),
-      within_sight(From, To, Radius), barrier_clear(State.fixtures, From, To) ->
-        Result = [hit(Target, To)]
-    ; Result = [rejected(Actor, no_target)]
+      memberchk(Actor-Gear, State.equipment) ->
+        attack_reach(Gear, Radius), attack_path(From, To, Radius, State.fixtures, Status)
+    ; Status = no_target
     ).
-attack_result(_, _, _, []).
 
 pickup_result(Actor, take, Actors, Treasure, Result) :-
     !,

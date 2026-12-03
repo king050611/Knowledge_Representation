@@ -35,9 +35,9 @@ switch_endpoint(Pair, State, object(Id,portal(Pair,_),X,Y), object(Id,portal(Pai
 switch_endpoint(_, _, Object, Object).
 
 event_object(supply_drop, Tick, X, Y, object(supply(Tick),item(Kind),X,Y)) :-
-    random_member(Kind, [shield,detection,stun,reach]).
+    random_member(Kind, [stun,reach]).
 event_object(hidden_chest, Tick, X, Y, object(chest(event(Tick)),chest(closed,Kind),X,Y)) :-
-    random_member(Kind, [shield,detection]).
+    random_member(Kind, [stun,reach]).
 
 placement(Eligible, Contents, Room, X, Y) :-
     member(Room, Eligible), memberchk(Room-contents(_,_,Objects), Contents),

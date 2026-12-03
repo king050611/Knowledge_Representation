@@ -8,7 +8,7 @@
                           cardinal_target/3, on_segment/4]).
 :- use_module(room_contents, [relic_spawn/4]).
 :- use_module(planner, [plan_route/5]).
-:- use_module(facilities, [attack_reach/2, barrier_clear/3]).
+:- use_module(facilities, [attack_reach/2, barrier_clear/3, attack_path/5]).
 :- use_module(tactics, [choose_tactic/7, interception/2]).
 
 new_adversary(bot([], none, none)).
@@ -49,7 +49,7 @@ adversary_action(View, Backend, Bot0, Bot, Action, Engine, Intent) :-
     ( View.stun > 0 ->
         Action = wait, Bot = Observed, plan_engine(Cached, Engine),
         Intent = intent{purpose:stunned, room:View.room, route:[], reason:cannot_act, replanned:false}
-    ; immediate_action(View, Action) ->
+    ; immediate_action(View, Action), \+ (Action == attack, repeated_failure(Failure, Action, View.room)) ->
         Bot = Observed, plan_engine(Cached, Engine),
         Intent = intent{purpose:interact, room:View.room, route:[], reason:available_interaction, replanned:false}
     ; destination(View, Seen, Target, Kind) ->
@@ -115,8 +115,8 @@ immediate_action(View, take) :-
 immediate_action(View, attack) :-
     View.treasure == carried(player),
     attack_reach(View.gear, Radius),
-    within_sight(View.position, View.enemy, Radius),
-    barrier_clear(View.fixtures, View.position, View.enemy), !.
+    ( get_dict(attack, View, Status), Status \== none -> Status == ready
+    ; attack_path(View.position, View.enemy, Radius, View.fixtures, ready) ), !.
 immediate_action(View, use(stun)) :-
     View.treasure == carried(player),
     View.enemy_stun =:= 0,
@@ -131,8 +131,8 @@ immediate_action(View, use(reach)) :-
     View.treasure == carried(player),
     View.gear = gear(Bag,0,_), memberchk(reach, Bag),
     View.enemy_stun =< 1,
-    game_parameter(boosted_attack_radius, Radius), within_sight(View.position, View.enemy, Radius),
-    barrier_clear(View.fixtures,View.position,View.enemy), !.
+    game_parameter(boosted_attack_radius, Radius),
+    attack_path(View.position, View.enemy, Radius, View.fixtures, ready), !.
 destination(View, _, Target, intercept) :- interception(View, Target), !.
 destination(View, _, Target, pursue) :-
     View.treasure == carried(player), !,
@@ -204,7 +204,7 @@ travel_action(View, Target, Action) :-
     ; Action = wait ).
 
 move_along(View, Target, break) :-
-    game_parameter(barricade_reach, Range),
+    game_parameter(interaction_radius, Range),
     member(Fixture, View.fixtures), Fixture = fixture(_,barrier(active),At),
     within_sight(View.position, At, Range),
     \+ barrier_clear([Fixture], View.position, Target), !.

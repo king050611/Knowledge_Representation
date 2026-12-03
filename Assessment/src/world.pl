@@ -25,14 +25,14 @@
               base/3, in_base/3
             ]).
 :- reexport(room_contents, [relic_spawn/4]).
-:- use_module(world_map, [select_map/1, map_profile/1, protected_room/1]).
+:- use_module(world_map, [select_map/1, map_profile/1, protected_room/1, place_npcs/1]).
 :- use_module(room_contents,
               [ initial_room_contents/3, room_contents_id/3, room_contents_type/3,
                 ground_relic/2, shuffle_contents/4, update_ground_relic/4,
                 room_fixtures/2, update_fixtures/5
               ]).
 :- use_module(config, [game_parameter/2]).
-:- use_module(facilities, [empty_equipment/1, forget_equipment/2]).
+:- use_module(facilities, [empty_equipment/1]).
 :- use_module(round_rules, [resolve_round/5]).
 :- use_module(room_events, [room_event/5]).
 :- use_module(npc_trade, [initial_trade/1, trade_turn/6, locked_room/2]).
@@ -116,13 +116,19 @@ reset_world(Mode, Spawn) :-
     reset_world(Mode, Spawn, Opening).
 
 reset_world(Mode, Spawn, Opening0) :-
+    opening_services(Opening0, Prepared),
     initial_room_contents(Mode, Spawn, Contents),
     findall(Actor-actor(Position, 0), base(Actor, _, Position), Actors),
     empty_equipment(Equipment),
-    next_opening(Opening0, Random),
-    ( map_profile(dungeon) -> initial_trade(Trade), Opening = with_trade(Random,Trade)
-    ; Opening = Random ),
+    next_opening(Prepared, Opening),
     store_world(world(Actors, Contents, 0, running, meta(hidden, Equipment, Opening))).
+
+opening_services(Opening, with_trade(Opening, Trade)) :-
+    map_profile(dungeon), !,
+    findall(Room, relic_spawn(_, Room, _, _), RelicRooms),
+    place_npcs(RelicRooms),
+    initial_trade(Trade).
+opening_services(Opening, Opening).
 
 seeded_opening(Seed) :-
     getrand(Previous),
@@ -158,9 +164,8 @@ shuffle_live_rooms(Moves) :-
 
 shuffle_current(Actors, Before, Tick, Marker, Equipment, Opening, Moves) :-
     shuffle_rooms(Actors, Opening, Before, After, Moves),
-    forget_equipment(Equipment, Clean),
     next_opening(Opening, Updated),
-    store_world(world(Actors, After, Tick, running, meta(Marker,Clean,Updated))).
+    store_world(world(Actors, After, Tick, running, meta(Marker,Equipment,Updated))).
 
 shuffle_rooms(Actors, Opening, Before, After, Moves) :-
     eligible_rooms(Actors, Opening, EligibleRooms),
@@ -200,15 +205,14 @@ apply_current_round(World, BeforeContents, Opening, PlayerAction, AiAction, Even
     ( After.status == running, game_parameter(refresh_interval, Interval),
       0 is After.tick mod Interval ->
         shuffle_rooms(After.actors, CurrentOpening, Contents, Refreshed, _),
-        forget_equipment(After.equipment, Equipment),
         append(RoundEvents, [refreshed], RefreshEvents)
-    ; Refreshed = Contents, Equipment = After.equipment, RefreshEvents = RoundEvents
+    ; Refreshed = Contents, RefreshEvents = RoundEvents
     ),
     apply_room_event(CurrentOpening, After, Refreshed, FinalContents, RefreshEvents, Events),
     treasure_marker(After.treasure, Marker),
     next_opening(CurrentOpening, Updated),
     store_world(world(After.actors, FinalContents, After.tick, After.status,
-                      meta(Marker,Equipment,Updated))).
+                      meta(Marker,After.equipment,Updated))).
 
 apply_room_event(Opening, After, Before, Contents, Events0, Events) :-
     ( After.status == running, \+ fixed_opening(Opening) ->

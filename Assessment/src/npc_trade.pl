@@ -1,10 +1,11 @@
-:- module(relic_rush_trade, [initial_trade/1, trade_turn/6, trade_view/3, locked_room/2]).
+:- module(relic_rush_trade, [initial_trade/1, trade_turn/6, trade_view/3, locked_room/2,
+                            merchant_status/4]).
 
 :- use_module(config, [game_parameter/2]).
 :- use_module(world_map, [npc/3, within_sight/3, room_at/3]).
-:- use_module(facilities, [closest_fixture/5]).
+:- use_module(facilities, [action_target/3, target_fixture/6]).
 
-initial_trade(trade{balances:[player-Gold,ai-Gold], stock:[reach-2,detection-2,shield-1,stun-1], lock:none}) :-
+initial_trade(trade{balances:[player-Gold,ai-Gold], stock:[reach-2,stun-1], lock:none}) :-
     game_parameter(initial_gold, Gold).
 
 % Transactions run after movement and relic interactions, before environment changes.
@@ -30,7 +31,7 @@ transact(Actor-Action, Before, In, Out, Events) :-
         ; execute(Action, Actor, Position, Before, In, Out, Events) )
     ; Out = In, Events = [] ).
 
-trade_action(take_coin).
+trade_action(Action) :- action_target(Action, take_coin, _).
 trade_action(buy(_)).
 
 expire_lock(After, Trade, Updated) :-
@@ -38,9 +39,10 @@ expire_lock(After, Trade, Updated) :-
       After.tick < Until, After.treasure = ground(At,_) -> Updated = Trade
     ; Updated = Trade.put(lock,none) ).
 
-execute(take_coin, Actor, Position, Before, In, Out, Events) :-
+execute(Action, Actor, Position, Before, In, Out, Events) :-
+    action_target(Action, take_coin, Target), !,
     game_parameter(pickup_radius, Radius),
-    ( closest_fixture(Position, Radius, Before.fixtures, coin, fixture(Id,coin,_)) ->
+    ( target_fixture(Target, Position, Radius, Before.fixtures, coin, fixture(Id,coin,_)) ->
         ( memberchk(Id, In.consumed) -> Out = In, Events = [rejected(Actor,coin_contested)]
         ; game_parameter(coin_reward, Amount), balance_delta(Actor, Amount, In.trade, Trade),
           Out = In.put(_{trade:Trade, consumed:[Id|In.consumed]}),
@@ -51,14 +53,11 @@ execute(buy(intel), Actor, Position, Before, In, Out, Events) :- !,
 execute(buy(Product), Actor, Position, _, In, Out, Events) :-
     Trade = In.trade, memberchk(Actor-Gold,Trade.balances),
     memberchk(Actor-gear(Bag,Reach,Kit), In.equipment),
-    game_parameter(inventory_capacity, Capacity),
     ( \+ near_service(merchant, Position) -> Result = merchant_out_of_range
     ; \+ memberchk(Product-_, Trade.stock) -> Result = unknown_product
-    ; memberchk(Product-0, Trade.stock) -> Result = sold_out
-    ; length(Bag, Size), Size >= Capacity -> Result = bag_full
-    ; game_parameter(price(Product),Price), Gold < Price -> Result = insufficient_gold
-    ; Result = ok ),
-    ( Result == ok ->
+    ; memberchk(Product-Count0, Trade.stock), game_parameter(price(Product),Price0),
+      merchant_status(Bag, Gold, offer{stock:Count0,price:Price0}, Result) ),
+    ( Result == ready ->
         game_parameter(price(Product),Price), Debit is -Price,
         balance_delta(Actor, Debit, Trade, Paid),
         select(Product-Count, Paid.stock, Product-Remaining, Stock), Remaining is Count-1,
@@ -66,6 +65,13 @@ execute(buy(Product), Actor, Position, _, In, Out, Events) :-
         Out = In.put(_{equipment:Equipment,trade:Paid.put(stock,Stock)}),
         Events = [bought(Actor,Product)]
     ; Out = In, Events = [rejected(Actor,Result)] ).
+
+merchant_status(Bag, Gold, Offer, Status) :-
+    game_parameter(inventory_capacity, Capacity), length(Bag, Size),
+    ( Offer.stock =:= 0 -> Status = sold_out
+    ; Size >= Capacity -> Status = bag_full
+    ; Gold < Offer.price -> Status = insufficient_gold
+    ; Status = ready ).
 
 near_service(Service, Position) :-
     npc(Service, _, At), game_parameter(trade_range, Radius), within_sight(Position, At, Radius).

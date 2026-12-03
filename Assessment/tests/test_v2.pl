@@ -11,44 +11,35 @@
 
 :- begin_tests(v2).
 
-test(guard_blocks_legal_hit_and_rejects_early_reuse) :-
+test(retired_command_cannot_block_an_attack, [cleanup(initialize_world)]) :-
     scenario(position(50,50), position(55,50), carried(player), [], Before),
-    resolve_round(Before, guard, attack, Guarded, Events),
-    assertion(memberchk(defended(player,guard), Events)),
-    assertion(Guarded.treasure == carried(player)),
-    resolve_round(Guarded.put(fixtures,[]), guard, attack, Hit, Next),
-    assertion(memberchk(rejected(player,guard_cooldown), Next)),
-    assertion(memberchk(dropped(player), Next)),
-    assertion(memberchk(player-actor(position(50,50),5), Hit.actors)).
+    resolve_round(Before, guard, attack, Hit, [dropped(player)]),
+    assertion(memberchk(player-actor(position(50,50),5), Hit.actors)),
+    start_match(none, seed(18), Session),
+    play_turn(guard, Session, _, Events),
+    assertion(memberchk(rejected(player,invalid_command), Events)).
 
-test(shield_works_for_one_later_hit) :-
-    scenario(position(50,50), position(55,50), carried(player), [], Initial),
-    Before = Initial.put(equipment, [player-gear([shield],0,none),ai-gear([],0,none)]),
-    resolve_round(Before, use(shield), wait, Ready, _),
-    resolve_round(Ready.put(fixtures,[]), wait, attack, Absorbed, Events),
-    assertion(memberchk(defended(player,shield), Events)),
-    resolve_round(Absorbed.put(fixtures,[]), wait, attack, Dropped, Next),
-    assertion(memberchk(dropped(player), Next)),
-    assertion(Dropped.treasure == ground(position(50,50),public)).
+test(retired_potions_and_actions_are_rejected, [cleanup(initialize_world)]) :-
+    forall(member(Command,[use(shield),use(detection),inspect,buy(shield),buy(detection)]),
+           ( start_match(none,dungeon(seed(42)),Session),
+             play_turn(Command,Session,Next,[rejected(player,invalid_command)]),
+             assertion(Next.view.gear == gear([],0,none)),
+             assertion(Next.view.trade.gold == 1) )).
 
-test(inspect_is_private_and_requires_range) :-
-    At = position(54,50), Potions = [fixture(item(example),item(trap),At)],
+test(trap_type_stays_hidden_and_ai_pickup_is_private) :-
+    At = position(55,50), Potions = [fixture(item(example),item(trap),At)],
     scenario(position(50,50), position(52,50), carried(ai), Potions, Before),
-    resolve_round(Before, inspect, wait, Updated, Events),
-    assertion(memberchk(inspected(player,trap), Events)),
-    After = Updated.put(_{fixtures:Potions, types:Before.types}),
-    observe(player, After, [], _, Player), observe(ai, After, [], _, Ai),
-    assertion(memberchk(fixture(unknown,item(trap),At), Player.fixtures)),
+    observe(player, Before, [], _, Player), observe(ai, Before, [], _, Ai),
+    assertion(memberchk(fixture(unknown,item(unknown),At), Player.fixtures)),
     assertion(memberchk(fixture(unknown,item(unknown),At), Ai.fixtures)),
-    scenario(position(40,50), position(52,50), carried(ai), Potions, Far),
-    resolve_round(Far, inspect, inspect, _, Failed),
-    assertion(memberchk(rejected(player,no_unknown_item), Failed)),
-    public_events(Failed, Public),
-    assertion(\+ memberchk(inspected(ai,_), Public)).
+    resolve_round(Before, wait, take_item, After, Events),
+    assertion(After.consumed == [item(example)]),
+    assertion(memberchk(ai-actor(position(52,50),2),After.actors)),
+    assertion(Events == [trapped(ai)]), public_events(Events,[]).
 
 test(chest_order_state_and_multiple_item_ids) :-
-    Chest = object(chest(test),chest(closed,detection),50,50),
-    Extra = object(supply(test),item(shield),55,50),
+    Chest = object(chest(test),chest(closed,reach),50,50),
+    Extra = object(supply(test),item(stun),55,50),
     BeforeContents = [room1-contents(room1,normal,[Chest,Extra]),room2-contents(room2,normal,[])],
     room_fixtures(BeforeContents, Fixtures),
     scenario(position(48,50), position(53,50), carried(ai), Fixtures, Before),
@@ -60,12 +51,12 @@ test(chest_order_state_and_multiple_item_ids) :-
     update_fixtures([], [], Odd.opened, BeforeContents, Opened),
     shuffle_contents([room1,room3], [room3-contents(room3,normal,[])|Opened], Moved, _),
     room_fixtures(Moved, AfterFixtures),
-    assertion(memberchk(fixture(chest(test),chest(open,detection),position(50,250)), AfterFixtures)),
-    memberchk(fixture(reward(chest(test)),item(detection),position(RX,RY)), AfterFixtures),
+    assertion(memberchk(fixture(chest(test),chest(open,reach),position(50,250)), AfterFixtures)),
+    memberchk(fixture(reward(chest(test)),item(reach),position(RX,RY)), AfterFixtures),
     assertion(room_at(RX,RY,room3)),
     update_fixtures([reward(chest(test))], [], [], Moved, Consumed),
     room_fixtures(Consumed, Remaining),
-    memberchk(fixture(supply(test),item(shield),position(SX,SY)), Remaining),
+    memberchk(fixture(supply(test),item(stun),position(SX,SY)), Remaining),
     assertion(room_at(SX,SY,room3)),
     assertion(position(RX,RY) \== position(SX,SY)),
     assertion(\+ memberchk(fixture(reward(chest(test)),_,_), Remaining)),
@@ -130,12 +121,14 @@ test(hundred_seeds_preserve_world_invariants) :-
              assertion(Relics = [ground(X,Y)]),
              Relics = [ground(RX,RY)], assertion((legal_position(RX,RY), \+ in_base(_,RX,RY))) )).
 
-test(ai_guards_against_visible_threat) :-
-    scenario(position(50,50), position(55,50), carried(ai), [], Before),
+test(ai_prioritizes_reachable_delivery_over_an_in_range_attack) :-
+    scenario(position(250,92), position(250,97), carried(ai), [], Before),
     observe(ai, Before, [], _, View),
     new_adversary(Bot),
-    once(adversary_action(View, none, Bot, _, guard, _, Intent)),
-    assertion(Intent.reason == block_visible_attack).
+    once(adversary_action(View, none, Bot, _, Move, _, Intent)),
+    assertion(Intent.reason == immediate_delivery),
+    resolve_round(Before, attack, Move, After, [won(ai)]),
+    assertion(After.treasure == carried(ai)).
 
 test(ai_uses_only_known_shortcut) :-
     From = position(20,50), To = position(240,250), pair(From, To, Fixtures),
@@ -165,17 +158,17 @@ test(contested_item_does_not_fall_through_to_nearby_trap) :-
 
 test(equal_distance_uses_same_identity_in_either_fixture_order) :-
     Trap = fixture(item(z),item(trap),position(48,50)),
-    Safe = fixture(item(a),item(shield),position(52,50)),
-    scenario(position(90,50), position(50,50), carried(player), [Trap,Safe], Before),
-    resolve_round(Before, wait, inspect, Inspected, Events),
-    assertion(Events == [inspected(ai,shield)]),
-    AIState = Inspected.put(_{fixtures:[Safe,Trap], types:Before.types, treasure:ground(position(160,260),hidden)}),
+    Safe = fixture(item(a),item(reach),position(52,50)),
+    scenario(position(90,50), position(50,50), ground(position(160,260),hidden), [Trap,Safe], Before),
+    resolve_round(Before, wait, take_item, First, [item_taken(ai,reach)]),
+    assertion(First.consumed == [item(a)]),
+    AIState = Before.put(fixtures,[Safe,Trap]),
     observe(ai, AIState, [], _, View),
     new_adversary(Bot),
     once(adversary_action(View, none, Bot, _, Action, _, _)),
     assertion(Action == take_item),
     resolve_round(AIState, wait, Action, After, Picked),
-    assertion(Picked == [item_taken(ai,shield)]),
+    assertion(Picked == [item_taken(ai,reach)]),
     assertion(After.consumed == [item(a)]).
 
 test(repeated_blocked_portal_switches_to_walking) :-
@@ -205,7 +198,7 @@ test(invalid_json_keeps_session_and_world_at_the_same_tick) :-
     assertion(Next == Session),
     assertion(sub_atom(Json, _, _, _, '"ok":false')),
     assertion(current_tick(0)),
-    relic_rush_ui_bridge:request_json('{"command":"turn","action":"guard"}',
+    relic_rush_ui_bridge:request_json('{"command":"turn","action":"wait"}',
                                      none, Next, Played, _),
     assertion(Played.view.tick =:= 1),
     assertion(current_tick(1)).
@@ -213,7 +206,7 @@ test(invalid_json_keeps_session_and_world_at_the_same_tick) :-
 test(ai_supply_approach_has_a_deadline_and_yields_to_visible_relic) :-
     Chest = position(73,50),
     scenario(position(50,150), position(50,50), ground(position(150,250),hidden),
-             [fixture(chest(a),chest(closed,shield),Chest)], Before),
+             [fixture(chest(a),chest(closed,stun),Chest)], Before),
     observe(ai, Before.put(tick,40), [], _, View),
     Goal = position(150,250),
     once(choose_tactic(View, Goal, search, Action, Purpose, Reason, Mission)),
@@ -246,14 +239,6 @@ test(ai_intercepts_when_the_gate_beats_chasing_the_current_position) :-
     scenario(Carrier, position(240,50), carried(player), [], NearCarrier),
     observe(ai, NearCarrier, [], _, Pursuing),
     assertion(\+ interception(Pursuing, _)).
-
-test(guard_does_not_spend_an_active_shield) :-
-    scenario(position(50,50),position(55,50),carried(player),[],Initial),
-    Equipped = [player-gear([],0,kit(none,0,2,[])),ai-gear([],0,none)],
-    resolve_round(Initial.put(equipment,Equipped), guard, attack, Guarded, First),
-    assertion(memberchk(defended(player,guard), First)),
-    resolve_round(Guarded.put(fixtures,[]), wait, attack, _, Second),
-    assertion(memberchk(defended(player,shield), Second)).
 
 test(portal_under_attack_drops_relic_near_the_origin) :-
     From = position(26,270), Exit = position(274,270), pair(From,Exit,Fixtures),
