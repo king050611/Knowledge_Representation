@@ -1,0 +1,56 @@
+(define (domain relic-wealth)
+  (:requirements :strips :typing)
+  (:types room phase)
+  (:predicates (at ?r - room) (link ?a ?b - room)
+    (current ?s - phase) (has-fortune) (fortune-active)
+    (can-explore ?s ?n - phase ?r - room)
+    (can-collect ?s ?n - phase ?r - room)
+    (can-open_chest ?s ?n - phase ?r - room)
+    (can-buy_potion ?s ?n - phase ?r - room)
+    (can-use_potion ?s ?n - phase ?r - room)
+    (can-buy_intel ?s ?n - phase ?r - room)
+    (can-steal ?s ?n - phase ?r - room)
+    (can-use_stun ?s ?n - phase ?r - room)
+    (can-extract ?s ?n - phase ?r - room)
+  )
+  (:action move
+    :parameters (?a ?b - room)
+    :precondition (and (at ?a) (link ?a ?b))
+    :effect (and (not (at ?a)) (at ?b)))
+  (:action explore
+    :parameters (?s ?n - phase ?r - room)
+    :precondition (and (at ?r) (current ?s) (can-explore ?s ?n ?r))
+    :effect (and (not (current ?s)) (current ?n)))
+  (:action collect
+    :parameters (?s ?n - phase ?r - room)
+    :precondition (and (at ?r) (current ?s) (can-collect ?s ?n ?r))
+    :effect (and (not (current ?s)) (current ?n)))
+  (:action open_chest
+    :parameters (?s ?n - phase ?r - room)
+    :precondition (and (at ?r) (current ?s) (can-open_chest ?s ?n ?r))
+    :effect (and (not (current ?s)) (current ?n)))
+  (:action buy_potion
+    :parameters (?s ?n - phase ?r - room)
+    :precondition (and (at ?r) (current ?s) (can-buy_potion ?s ?n ?r))
+    :effect (and (not (current ?s)) (current ?n) (has-fortune)))
+  (:action use_potion
+    :parameters (?s ?n - phase ?r - room)
+    :precondition (and (at ?r) (current ?s) (can-use_potion ?s ?n ?r) (has-fortune))
+    :effect (and (not (current ?s)) (current ?n) (not (has-fortune)) (fortune-active)))
+  (:action buy_intel
+    :parameters (?s ?n - phase ?r - room)
+    :precondition (and (at ?r) (current ?s) (can-buy_intel ?s ?n ?r))
+    :effect (and (not (current ?s)) (current ?n)))
+  (:action steal
+    :parameters (?s ?n - phase ?r - room)
+    :precondition (and (at ?r) (current ?s) (can-steal ?s ?n ?r))
+    :effect (and (not (current ?s)) (current ?n)))
+  (:action use_stun
+    :parameters (?s ?n - phase ?r - room)
+    :precondition (and (at ?r) (current ?s) (can-use_stun ?s ?n ?r))
+    :effect (and (not (current ?s)) (current ?n)))
+  (:action extract
+    :parameters (?s ?n - phase ?r - room)
+    :precondition (and (at ?r) (current ?s) (can-extract ?s ?n ?r))
+    :effect (and (not (current ?s)) (current ?n)))
+)

@@ -1,13 +1,12 @@
 :- module(relic_rush_wealth_rules,
           [ new_state/3, resolve_wealth_round/6, wealth_rule/2, contestant/2,
-            runner/3, interaction_choices/3, attack_check/3, visible/3,
-            boss_eligible/2, boss_target/3, remaining/3 ]).
+            runner/3, interaction_choices/3, visible/3,
+            boss_eligible/2, boss_target/3, boss_stun_left/2, stun_targets/3, remaining/3 ]).
 
 :- use_module(config, [game_parameter/2]).
 :- use_module(world_map, [select_map/1, room/2, room_at/3, room_center/2, base/3,
                           within_sight/3, distance/3, safe_drop/2, passage/3]).
 :- use_module(round_rules, [movement_step/5, travel_in_order/3]).
-:- use_module(facilities, [attack_path/4, attack_reach/2]).
 :- use_module(planner, [plan_route/5]).
 :- use_module(library(random), [getrand/1, setrand/1, random_between/3, random_member/2,
                                random_permutation/2]).
@@ -24,7 +23,6 @@ wealth_rule(steal_percent, 50).
 wealth_rule(steal_fee_percent, 40).
 wealth_rule(trap_stun, 6).
 wealth_rule(trap_gold_percent, 30).
-wealth_rule(attack_gold_percent, 25).
 wealth_rule(ai_goal, 12).
 
 contestant(player, ai).
@@ -44,14 +42,14 @@ initial_state(Profile, Seed, State) :-
     starting_loot(Rooms, Chests, Piles, NextPile),
     game_parameter(max_ticks, Limit), getrand(Random),
     State = wealth{profile:Profile, seed:Seed, tick:0, limit:Limit, status:running,
-                   actors:[player-Player,ai-Ai], boss:boss{at:BossAt,target:none},
+                   actors:[player-Player,ai-Ai], boss:boss{at:BossAt,target:none,stunned_until:0},
                    npcs:[merchant-Merchant,thief-Thief], chests:Chests, piles:Piles,
                    next_pile:NextPile, random:Random}.
 
 initial_runner(Id, Runner) :-
     once(base(Id, _, At)), game_parameter(initial_gold, Gold),
-    Runner = runner{at:At, gold:Gold, bag:[], profit:false, reach_until:0, sight_until:0,
-                    stunned_until:0, immune_until:0, boss_until:0, attack_until:0,
+    Runner = runner{at:At, gold:Gold, bag:[], profit:false, sight_until:0,
+                    stunned_until:0, immune_until:0, boss_until:0,
                     explored:false, exited:false}.
 
 starting_loot(Rooms, Chests, Piles, NextPile) :-
@@ -131,17 +129,20 @@ percentage(Gold, Rule, Amount) :-
 
 active(Runner, Tick) :- Runner.exited == false, Tick >= Runner.stunned_until.
 
-attack_check(State, Id, Result) :-
-    runner(State,Id,Actor), contestant(Id,Other), runner(State,Other,Target),
-    ( Actor.exited == true -> Result = extracted
-    ; State.tick < Actor.stunned_until -> Result = stunned
-    ; State.tick < Actor.attack_until -> Result = attack_cooldown
-    ; Target.exited == true -> Result = no_target
-    ; reach_radius(State,Actor,Radius), attack_path(Actor.at,Target.at,Radius,Result) ).
+stun_targets(State, Id, Targets) :-
+    ( State.status == running, runner(State,Id,Actor), active(Actor,State.tick),
+      memberchk(stun,Actor.bag) -> findall(Target,stun_target(State,Id,Target),Targets)
+    ; Targets = [] ).
 
-reach_radius(State, Runner, Radius) :-
-    remaining(State.tick, Runner.reach_until, Reach),
-    attack_reach(gear([],Reach), Radius).
+stun_target(State, Id, opponent) :-
+    contestant(Id,Other), runner(State,Other,Target), Target.exited == false.
+stun_target(_, _, boss).
+
+boss_stun_left(State, Left) :-
+    boss_stunned_until(State.boss,Until), remaining(State.tick,Until,Left).
+
+boss_stunned_until(Boss, Until) :-
+    ( get_dict(stunned_until,Boss,Limit) -> Until = Limit ; Until = 0 ).
 
 resolve_wealth_round(Before, Player, Ai, Boss, After, Events) :-
     Before.status == running,
@@ -154,7 +155,7 @@ wealth_round(Before, Player, Ai, Boss, After, Events) :-
     Tick is Before.tick+1,
     ( 1 is Tick mod 2 -> Ordered = [player-Player,ai-Ai] ; Ordered = [ai-Ai,player-Player] ),
     move_roles(Before,Ordered,Boss,Moved,TravelEvents),
-    % 锁定撤离分数后，后续交易和攻击只作用于仍在地图上的角色。
+    % 撤离先于交互和 Boss 攻击，已带出的金币在此锁定。
     foldl(extraction(Before),Ordered,stage(Moved,[]),stage(Exited,ExitEvents)),
     foldl(resolve_action(Before),Ordered,stage(Exited,[]),stage(Acted,ActionEvents)),
     boss_phase(Before, Acted, Boss, Hunted, BossEvents),
@@ -167,7 +168,7 @@ move_roles(Before, Ordered, hunt(Target,Step), Moved, Events) :-
     findall(Id-Travel,
             ( member(Id-Action,Ordered), runner(Before,Id,Actor), Actor.exited == false,
               runner_proposal(Before,Actor,Action,Travel) ), Attempts),
-    ( Step = move(Goal) ->
+    ( Step = move(Goal), boss_stun_left(Before,0) ->
         wealth_rule(boss_speed,Speed), movement_step(Before.boss.at,Goal,Speed,BossAt,_)
     ; BossAt = Before.boss.at ),
     append(Attempts,[boss-travel(Before.boss.at,BossAt,none)],Proposals),
@@ -180,7 +181,8 @@ move_roles(Before, Ordered, hunt(Target,Step), Moved, Events) :-
               ( Blocked \== none -> Reason = Blocked
               ; From == End, From \== To, Reason = collision ) ), Events),
     Tick is Before.tick+1,
-    Moved = Before.put(_{actors:Actors, boss:boss{at:NewBoss,target:Target}, tick:Tick}).
+    Boss = Before.boss.put(_{at:NewBoss,target:Target}),
+    Moved = Before.put(_{actors:Actors,boss:Boss,tick:Tick}).
 
 on_map(Travel, Id) :- memberchk(Id-_,Travel).
 
@@ -231,25 +233,28 @@ perform(collect(Key), Id, Before, In, Out, Result) :- !,
     ; Out = In, Result = rejected(Id,no_coin) ).
 perform(buy(Product), Id, Before, In, Out, Result) :- !,
     purchase(Product,Id,Before,In,Out,Result).
-perform(use(Potion), Id, Before, In, Out, Result) :- !,
+perform(use(fortune), Id, _, In, Out, Result) :- !,
     runner(In,Id,Actor),
-    ( selectchk(Potion,Actor.bag,Bag), apply_potion(Potion,Id,Before,In,Actor.put(bag,Bag),Out) ->
-        Result = used(Id,Potion)
+    ( selectchk(fortune,Actor.bag,Bag) ->
+        set_runner(In,Id,Actor.put(_{bag:Bag,profit:true}),Out), Result = used(Id,fortune)
     ; Out = In, Result = rejected(Id,no_potion) ).
-perform(attack, Id, Before, In, Out, Result) :- !,
-    attack_check(Before,Id,Check), contestant(Id,Other), runner(In,Other,Target),
-    ( Check \== ready -> Out = In, Result = rejected(Id,Check)
-    ; Target.exited == true -> Out = In, Result = rejected(Id,no_target)
-    ; runner(In,Id,Actor),
-      game_parameter(attack_cooldown_ticks,Cooldown), Ready is In.tick+Cooldown,
-      set_runner(In,Id,Actor.put(attack_until,Ready),Spent),
-      percentage(Target.gold,attack_gold_percent,Loss),
-      game_parameter(stun_ticks,Duration),
-      add_gold(Spent,Other,-Loss,Reduced),
-      stun(Reduced,Other,Before.tick,Duration,Hit),
-      add_pile(Hit,Target.at,Loss,Out),
-      Result = hit(Id,Other,Loss) ).
+perform(use(stun,Target), Id, Before, In, Out, Result) :- !,
+    runner(In,Id,Actor),
+    ( selectchk(stun,Actor.bag,Bag) ->
+        ( stun_target(In,Id,Target) ->
+            game_parameter(stun_potion_ticks,Duration),
+            set_runner(In,Id,Actor.put(bag,Bag),Spent),
+            apply_stun_potion(Target,Id,Before.tick,Duration,Spent,Out),
+            Result = used_stun(Id,Target)
+        ; Out = In, Result = rejected(Id,no_stun_target) )
+    ; Out = In, Result = rejected(Id,no_potion) ).
 perform(_, Id, _, State, State, rejected(Id,invalid_command)).
+
+apply_stun_potion(opponent, Id, Tick, Duration, In, Out) :-
+    contestant(Id,Other), stun(In,Other,Tick,Duration,Out).
+apply_stun_potion(boss, _, _, Duration, In, Out) :-
+    boss_stunned_until(In.boss,Current), Until is max(Current,In.tick+Duration),
+    Out = In.put(boss,In.boss.put(stunned_until,Until)).
 
 accessible(State, Id, Action) :-
     interaction_choices(State,Id,Options), memberchk(option(Action,_,_,_),Options).
@@ -260,8 +265,10 @@ chest_reward(Roll, Id, In, Out, coins(Gain)) :- Roll =< 5, !,
     Balance is Actor.gold+Gain,
     set_runner(In,Id,Actor.put(_{gold:Balance,profit:false}),Out).
 chest_reward(Roll, Id, In, Out, Reward) :- Roll =< 8, !,
-    random_member(Potion,[fortune,stun,reach]), runner(In,Id,Actor),
-    ( bag_space(Actor) -> give_potion(In,Id,Potion,Out), Reward = potion(Potion)
+    runner(In,Id,Actor),
+    ( bag_space(Actor) ->
+        random_member(Potion,[fortune,stun]),
+        give_potion(In,Id,Potion,Out), Reward = potion(Potion)
     ; add_pile(In,Actor.at,1,Out), Reward = full_bag ).
 chest_reward(9, Id, In, Out, trap(gold,Loss)) :- !,
     runner(In,Id,Actor), percentage(Actor.gold,trap_gold_percent,Computed),
@@ -274,16 +281,6 @@ chest_reward(_, Id, In, Out, trap(stun,Ticks)) :-
 bag_space(Actor) :- game_parameter(inventory_capacity, Size), length(Actor.bag, Count), Count < Size.
 give_potion(State, Id, Potion, Out) :-
     runner(State,Id,Actor), set_runner(State,Id,Actor.put(bag,[Potion|Actor.bag]),Out).
-
-apply_potion(fortune, Id, _, In, Actor, Out) :-
-    set_runner(In,Id,Actor.put(profit,true),Out).
-apply_potion(reach, Id, _, In, Actor, Out) :-
-    game_parameter(reach_potion_ticks,Ticks), Until is In.tick+Ticks,
-    set_runner(In,Id,Actor.put(reach_until,Until),Out).
-apply_potion(stun, Id, Before, In, Actor, Out) :-
-    contestant(Id,Other), runner(In,Other,Target), Target.exited == false,
-    game_parameter(stun_potion_ticks,Ticks),
-    set_runner(In,Id,Actor,Used), stun(Used,Other,Before.tick,Ticks,Out).
 
 purchase(Product, Id, Before, In, Out, Result) :-
     ( service(Product,Kind), runner(Before,Id,Actor),
@@ -371,7 +368,9 @@ route_distance([Next|Rest], Here, From, To, Score) :-
 axial_distance(position(X,Y), position(A,B), Distance) :- Distance is abs(X-A)+abs(Y-B).
 
 boss_phase(Before, In, hunt(Locked,_), Out, Events) :-
-    ( Locked \== none, boss_attack_target(Before,In,Locked,Target,Actor) ->
+    % 使用药剂先于 Boss 攻击。本轮开始时仍有眩晕的 Boss 也不能攻击。
+    ( Locked \== none, boss_stunned_until(In.boss,Until), Before.tick >= Until,
+      boss_attack_target(Before,In,Locked,Target,Actor) ->
         percentage(Actor.gold,boss_drop_percent,Loss), add_gold(In,Target,-Loss,Reduced),
         runner(Reduced,Target,Debited), wealth_rule(boss_stun,Stun),
         stun_runner(Reduced,Target,Debited,Stun,Stunned),

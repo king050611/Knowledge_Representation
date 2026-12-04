@@ -42,7 +42,7 @@ test(seed_pool_covers_all_four_chest_results) :-
               memberchk(chest(Room,At,open),After.chests),
               reward_kind(Reward,Kind) ), Outcomes),
     sort(Outcomes, Kinds),
-    assertion(Kinds == [coins,potion,trap_gold,trap_stun]).
+    assertion(Kinds == [coins,fortune,stun,trap_gold,trap_stun]).
 
 test(one_chest_one_reward_under_same_tick_contention) :-
     new_state(classic,6,State),
@@ -132,6 +132,60 @@ test(paid_vision_reveals_only_the_boss_and_opponent_for_thirty_ticks) :-
     assertion(\+ (member(Npc,Visible.npcs), get_dict(kind,Npc,merchant))),
     Expired = Paid.put(world,Paid.world.put(tick,31)),
     packet(Expired,Hidden), assertion(Hidden.enemy == null), assertion(Hidden.boss == null).
+
+test(competitors_cannot_attack_each_other_or_see_attack_controls) :-
+    hunt_state(Opening),
+    change(Opening,player,_{explored:true},PlayerExplored),
+    change(PlayerExplored,ai,_{explored:true},State),
+    empty_round(State,attack,attack,After,[rejected(player,invalid_command),rejected(ai,invalid_command)]),
+    assertion(After.actors == State.actors), assertion(After.piles == State.piles),
+    begin_match(none,classic,42,Session),
+    request_json('{"command":"turn","action":"attack"}',none,Session,_,Json),
+    atom_json_dict(Json,Packet,[value_string_as(atom)]),
+    assertion(memberchk(_{kind:rejected,reason:invalid_command},Packet.events)),
+    assertion(\+ get_dict(attack,Packet,_)),
+    assertion(\+ get_dict(attack,Packet.ranges,_)).
+
+test(stun_potion_leaves_ai_vulnerable_to_boss) :-
+    hunt_state(Opening),
+    change(Opening,player,_{bag:[stun]},Prepared),
+    change(Prepared,ai,_{gold:20},Before),
+    empty_round(Before,use(stun,opponent),wait,Stunned,[used_stun(player,opponent)]),
+    runner(Stunned,player,Player), assertion(Player.bag == []),
+    runner(Stunned,ai,Ai), assertion(Ai.stunned_until == 13),
+    assertion(boss_eligible(Stunned,ai)),
+    resolve_wealth_round(Stunned,wait,move(position(150,278)),hunt(ai,wait),Hit,Events),
+    assertion(Events == [rejected(ai,stunned),boss_hit(ai,12)]),
+    runner(Hit,ai,Victim),
+    assertion(Victim.at == Ai.at),
+    assertion(Victim.gold == 8), assertion(Victim.stunned_until == 13).
+
+test(player_selects_boss_and_suppresses_movement_and_attacks) :-
+    begin_match(none,classic,42,Session),
+    hunt_state(Opening),
+    change(Opening,player,_{bag:[stun]},Prepared),
+    Ready = Session.put(world,Prepared),
+    packet(Ready,Before), assertion(Before.stun_targets == [opponent,boss]),
+    request_json('{"command":"turn","action":{"kind":"use","potion":"stun","target":"boss"}}',
+                 none,Ready,Next,Json),
+    atom_json_dict(Json,After,[value_string_as(atom)]),
+    assertion(After.boss.stun == 12),
+    assertion(memberchk(_{kind:used_stun,target:boss},After.events)),
+    assertion(After.gold == 20), assertion(After.inventory == []),
+    BossAt = Next.world.boss.at,
+    resolve_wealth_round(Next.world,wait,wait,hunt(player,move(position(165,250))),Still,[]),
+    assertion(Still.boss.at == BossAt), boss_stun_left(Still,11),
+    resolve_wealth_round(Still.put(tick,12),wait,wait,hunt(player,wait),Last,[]),
+    boss_stun_left(Last,0),
+    resolve_wealth_round(Last,wait,wait,hunt(player,wait),_,[boss_hit(player,12)]).
+
+test(ai_can_choose_either_stun_target_by_the_boss_lock) :-
+    hunt_state(Opening), change(Opening,ai,_{bag:[stun]},Armed),
+    new_brain(Brain),
+    Defend = Armed.put(boss,Armed.boss.put(target,ai)),
+    next_actions(Defend,none,Brain,use(stun,boss),_,_,stun),
+    Trap = Armed.put(boss,Armed.boss.put(target,player)),
+    next_actions(Trap,none,Brain,use(stun,opponent),_,_,stun).
 
 test(boss_hits_for_sixty_percent_then_switches_and_respects_both_timers) :-
     hunt_state(State),
@@ -240,7 +294,7 @@ change(State,Id,Fields,After) :-
 position_room(position(X,Y),Room) :- once(room_at(X,Y,Room)).
 
 reward_kind(coins(_),coins).
-reward_kind(potion(_),potion).
+reward_kind(potion(Potion),Potion) :- memberchk(Potion,[fortune,stun]).
 reward_kind(trap(gold,_),trap_gold).
 reward_kind(trap(stun,_),trap_stun).
 

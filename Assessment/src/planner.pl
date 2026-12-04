@@ -1,4 +1,4 @@
-:- module(relic_rush_planner, [plan_route/5, plan_team/5]).
+:- module(relic_rush_planner, [plan_route/5, plan_team/5, plan_wealth/5]).
 
 :- use_module(config, [default_pddl_files/2]).
 :- use_module(world_map, [connected/2, room/2]).
@@ -35,6 +35,48 @@ plan_team(Backend, Scout-From, Courier-Here, objective(Target,Home), Actions) :-
           _, fail),
     Task = job(Scout,Courier,Target,Home),
     validate_team(Actions, Task, [Scout-From,Courier-Here], unsurveyed).
+
+% The controller provides only observed targets and public room connections.
+plan_wealth(Backend, From, Tasks, Steps, pddl) :-
+    Backend \== none,
+    default_pddl_files(RouteDomain,_), file_directory_name(RouteDomain,Directory),
+    directory_file_path(Directory,'wealth-domain.pddl',Domain),
+    length(Tasks,Count),
+    catch(external_plan(Backend,Domain,write_wealth_problem(From,Tasks,Count),Actions),_,fail),
+    validate_wealth(Actions,From,Tasks,0,Steps), !.
+plan_wealth(_, From, Tasks, Steps, local) :-
+    local_wealth(Tasks,From,Steps).
+
+write_wealth_problem(From,Tasks,Count,Out) :-
+    findall(Room,room(Room,_),Rooms), atomic_list_concat(Rooms,' ',Objects),
+    format(Out,'(define (problem wealth-turn) (:domain relic-wealth)~n',[]),
+    format(Out,' (:objects ~a - room ',[Objects]),
+    forall(between(0,Count,N),format(Out,'s~d ',[N])),
+    format(Out,'- phase)~n (:init (at ~a) (current s0)~n',[From]),
+    forall(connected(A,B),format(Out,'   (link ~a ~a)~n',[A,B])),
+    forall(nth0(N,Tasks,task(Name,Room,_)),
+           ( Next is N+1, format(Out,'   (can-~a s~d s~d ~a)~n',[Name,N,Next,Room]) )),
+    ( member(task(use_potion,_,_),Tasks), \+ member(task(buy_potion,_,_),Tasks) ->
+        format(Out,'   (has-fortune)~n',[]) ; true ),
+    format(Out,' )~n (:goal (current s~d)))~n',[Count]).
+
+validate_wealth([],_,[],_,[]).
+validate_wealth([move(From,To)|Actions],From,Tasks,N,[cross(To)|Steps]) :-
+    Tasks \== [], once(connected(From,To)),
+    validate_wealth(Actions,To,Tasks,N,Steps).
+validate_wealth([Action|Actions],Room,[task(Name,Room,Step)|Tasks],N,[Step|Steps]) :-
+    Next is N+1, format(atom(Current),'s~d',[N]), format(atom(Following),'s~d',[Next]),
+    Action =.. [Name,Current,Following,Room],
+    validate_wealth(Actions,Room,Tasks,Next,Steps).
+
+local_wealth([],_,[]).
+local_wealth([task(_,Room,Step)|Tasks],From,Steps) :-
+    plan_route(none,From,Room,Route,_),
+    maplist(room_crossing,Route,Crossings),
+    append(Crossings,[Step|Rest],Steps),
+    local_wealth(Tasks,Room,Rest).
+
+room_crossing(Room,cross(Room)).
 
 external_plan(Backend, Domain, Writer, Actions) :-
     current_predicate(process_create/3),
