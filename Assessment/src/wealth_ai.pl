@@ -1,10 +1,10 @@
 :- module(relic_rush_wealth_ai, [new_brain/1, new_brain/2, next_actions/7, record_outcome/5, decision_trace/2]).
 
 :- use_module(config, [game_parameter/2]).
-:- use_module(world_map, [base/3, room/2, room_at/3, room_center/2, distance/3]).
+:- use_module(world_map, [room/2, room_at/3, room_center/2, distance/3]).
 :- use_module(planner, [plan_route/5, plan_wealth/5]).
 :- use_module(adversary, [crossing_target/5]).
-:- use_module(wealth_rules, [runner/3, interaction_choices/3,
+:- use_module(wealth_rules, [runner/3, interaction_choices/3, extraction_point/3, spawn_room/3,
                             visible/3, boss_target/3, wealth_rule/2,
                             boss_eligible/2, boss_stun_left/2, stun_targets/3]).
 
@@ -232,16 +232,14 @@ candidate_trace(ranked(Score,job(Class,Room,Target,_),values(G,I,P,R,T)),Candida
 
 choose_ai(_, Ai, _, act(wait), safe) :- Ai.exited == true, !.
 choose_ai(State, Ai, _, act(wait), stunned) :- State.tick < Ai.stunned_until, !.
-choose_ai(State, _, _, act(extract), extract) :-
+choose_ai(State, Ai, _, act(extract), extract) :-
+    should_extract(State,Ai),
     interaction_choices(State,ai,Options), memberchk(option(extract,_,_,_),Options), !.
 choose_ai(State, Ai, _, act(use(stun,Target)), stun) :-
     choose_stun_target(State,Ai,Target), !.
-choose_ai(State, Ai, _, go(Home), extract) :-
-    base(ai,Base,Home), position_room(Ai.at,Room), Room \== Base,
-    ( wealth_rule(ai_goal,Goal), Ai.gold >= Goal
-    ; plan_route(none,Room,Base,Route,_), length(Route,Hops),
-      game_parameter(move_speed,Speed), Estimate is Hops*(100//Speed)+12,
-      State.limit-State.tick =< Estimate ), !.
+choose_ai(State, Ai, _, go(At), extract) :-
+    extraction_point(State,Exit,At), position_room(Ai.at,Room), Room \== Exit,
+    should_extract(State,Ai), !.
 choose_ai(_, Ai, _, act(use(fortune)), fortune) :-
     Ai.profit == false, memberchk(fortune,Ai.bag), !.
 choose_ai(State, _, _, act(Action), loot) :-
@@ -256,16 +254,25 @@ choose_ai(State, Ai, _, act(buy(fortune)), shop) :-
 choose_ai(State, Ai, _, go(At), loot) :-
     findall(Rank-Point, visible_loot(State,Ai.at,Rank,Point), Options),
     keysort(Options,[_-At|_]), !.
-choose_ai(_, Ai, Visited, go(At), explore) :-
+choose_ai(State, Ai, Visited, go(At), explore) :-
     position_room(Ai.at,Here),
     findall(key(Hops,Gap)-Point,
-            ( room(Room,_), \+ memberchk(Room,Visited), \+ base(_,Room,_),
+            ( room(Room,_), \+ memberchk(Room,Visited), \+ spawn_room(State,_,Room),
               room_center(Room,Point), distance(Ai.at,Point,Gap),
               plan_route(none,Here,Room,Route,_), length(Route,Hops) ), Options),
     keysort(Options,[_-At|_]), !.
-choose_ai(_, Ai, _, go(Home), extract) :-
-    Ai.explored == true, base(ai,_,Home), !.
+choose_ai(State, Ai, _, Choice, extract) :-
+    Ai.explored == true, extraction_point(State,Exit,At),
+    ( position_room(Ai.at,Exit) -> Choice = act(extract) ; Choice = go(At) ), !.
 choose_ai(_, _, _, act(wait), wait).
+
+should_extract(State, Ai) :-
+    Ai.explored == true,
+    ( wealth_rule(ai_goal,Goal), Ai.gold >= Goal
+    ; extraction_point(State,Exit,_), position_room(Ai.at,Room),
+      plan_route(none,Room,Exit,Route,_), length(Route,Hops),
+      game_parameter(move_speed,Speed), Estimate is Hops*(100//Speed)+12,
+      State.limit-State.tick =< Estimate ).
 
 choose_stun_target(State, Ai, Target) :-
     stun_targets(State,ai,Options), Options \== [],

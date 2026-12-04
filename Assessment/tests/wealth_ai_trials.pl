@@ -1,6 +1,6 @@
 :- use_module('../src/wealth_game', [begin_match/6, advance_match/4]).
-:- use_module('../src/wealth_rules', [runner/3, interaction_choices/3, visible/3]).
-:- use_module('../src/world_map', [base/3, room/2, room_center/2, room_at/3, distance/3]).
+:- use_module('../src/wealth_rules', [runner/3, interaction_choices/3, extraction_point/3, spawn_room/3, visible/3]).
+:- use_module('../src/world_map', [room/2, room_center/2, room_at/3, distance/3]).
 :- use_module('../src/planner', [plan_route/5]).
 :- use_module('../src/adversary', [crossing_target/5]).
 :- use_module(library(http/json)).
@@ -44,7 +44,7 @@ run_match(Session,Visited,Log,End,Totals) :-
 
 % 固定对手只使用规则允许的交互、公开地图和当前位置的视野。
 scripted_action(W,P,Here,Visited,Action) :-
-    base(player,Home,Exit), interaction_choices(W,player,Options),
+    extraction_point(W,Home,Exit), interaction_choices(W,player,Options),
     ( P.exited == true -> Action = wait
     ; P.stunned_until > W.tick -> Action = wait
     ; P.explored == true, (P.gold >= 12 ; W.tick >= 185) ->
@@ -54,7 +54,7 @@ scripted_action(W,P,Here,Visited,Action) :-
         Action = Item
     ; visible_target(W,P.at,Target), point_room(Target,Room) ->
         move_toward(P.at,Here,Room,Target,Action)
-    ; explore_target(Here,Visited,Room,Target) ->
+    ; explore_target(W,Here,Visited,Room,Target) ->
         move_toward(P.at,Here,Room,Target,Action)
     ; P.explored == true ->
         ( Here == Home -> Action = extract ; move_toward(P.at,Here,Home,Exit,Action) )
@@ -67,8 +67,8 @@ visible_target(W,At,Target) :-
 loot_at(W,At) :- member(pile(_,At,_),W.piles).
 loot_at(W,At) :- member(chest(_,At,closed),W.chests).
 
-explore_target(Here,Known,Room,At) :-
-    findall(Len-R, (room(R,_), \+ base(_,R,_), \+ memberchk(R,Known),
+explore_target(W,Here,Known,Room,At) :-
+    findall(Len-R, (room(R,_), \+ spawn_room(W,_,R), \+ memberchk(R,Known),
                     plan_route(none,Here,R,Route,_), length(Route,Len)), Options),
     keysort(Options,[_-Room|_]), room_center(Room,At).
 

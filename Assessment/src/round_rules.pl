@@ -1,6 +1,6 @@
 :- module(relic_rush_round, [resolve_round/5, resolve_round/4, relic_pickup_status/6,
                                attack_status/5, attack_cooldown/3, stun_immunity/3,
-                               movement_step/5, travel_in_order/3]).
+                               movement_step/5, travel_in_order/3, travel_in_order/4]).
 
 :- use_module(config, [game_parameter/2]).
 :- use_module(roster, [actor_side/3, rivals/3, turn_order/3]).
@@ -106,57 +106,64 @@ bounded_step(From, Target, Speed, To) :-
     ).
 
 travel_in_order(Order, Proposals, Travel) :-
-    ( travel_clear(Proposals) -> Travel = Proposals
+    travel_in_order(Order, Proposals, [], Travel).
+
+travel_in_order(Order, Proposals, PassThrough, Travel) :-
+    ( travel_clear(Proposals, PassThrough) -> Travel = Proposals
     ; maplist(travel_for(Proposals), Order, Ordered),
       maplist(still_travel, Ordered, Stationary),
       ( member(_-travel(_,_,portal), Ordered) -> AllowPartial = false ; AllowPartial = true ),
-      ( select_safe_move(Ordered, [], Stationary, Selected) -> true
-      ; AllowPartial == true, select_safe_partial(Ordered, Stationary, Selected) -> true
+      ( select_safe_move(Ordered, [], Stationary, PassThrough, Selected) -> true
+      ; AllowPartial == true, select_safe_partial(Ordered, Stationary, PassThrough, Selected) -> true
       ; Selected = [] ),
-      accept_moves(Ordered, AllowPartial, Selected, Stationary, Travel)
+      accept_moves(Ordered, AllowPartial, Selected, Stationary, PassThrough, Travel)
     ).
 
 travel_for(Proposals, Actor, Actor-Travel) :- memberchk(Actor-Travel, Proposals).
 still_travel(Actor-travel(From,_,_), Actor-travel(From,From,none)).
 
 % 只有可完整执行的移动都受阻时才尝试缩短步长。
-select_safe_move([Actor-travel(From,To,Kind)|Rest], Chosen, Pending, Result) :-
-    ( From \== To,
+select_safe_move([Actor-Move|Rest], Chosen, Pending, PassThrough, Result) :-
+    ( Move = travel(From,To,_), From \== To,
       selectchk(Actor-_, Pending, Others),
       append(Chosen, Others, Occupied),
-      safe_travel(travel(From,To,Kind), Occupied) ->
-        Result = [Actor-travel(From,To,Kind)|Chosen]
-    ; select_safe_move(Rest, Chosen, Pending, Result) ).
+      safe_travel(Actor-Move, Occupied, PassThrough) ->
+        Result = [Actor-Move|Chosen]
+    ; select_safe_move(Rest, Chosen, Pending, PassThrough, Result) ).
 
-select_safe_partial([Actor-travel(From,To,_)|Rest], Pending, Result) :-
+select_safe_partial([Actor-travel(From,To,_)|Rest], Pending, PassThrough, Result) :-
     ( From \== To, selectchk(Actor-_, Pending, Others),
       between(1, 9, Back), Ratio is (10-Back)/10,
       on_segment(From, To, Ratio, End),
-      safe_travel(travel(From,End,none), Others) ->
+      safe_travel(Actor-travel(From,End,none), Others, PassThrough) ->
         Result = [Actor-travel(From,End,none)]
-    ; select_safe_partial(Rest, Pending, Result) ).
+    ; select_safe_partial(Rest, Pending, PassThrough, Result) ).
 
-accept_moves([], _, Selected, Stationary, Travel) :-
+accept_moves([], _, Selected, Stationary, _, Travel) :-
     exclude(travel_selected(Selected), Stationary, Unmoved),
     append(Selected, Unmoved, Travel).
-accept_moves([Actor-Move|Rest], AllowPartial, Selected, Stationary, Travel) :-
+accept_moves([Actor-Move|Rest], AllowPartial, Selected, Stationary, PassThrough, Travel) :-
     exclude(travel_selected(Selected), Stationary, Pending),
     ( memberchk(Actor-_, Selected) -> Next = Selected
-    ; select_safe_move([Actor-Move], Selected, Pending, Next) -> true
+    ; select_safe_move([Actor-Move], Selected, Pending, PassThrough, Next) -> true
     ; AllowPartial == true, append(Selected,Pending,Occupied),
-      select_safe_partial([Actor-Move], Occupied, [Actor-Part]) -> Next = [Actor-Part|Selected]
+      select_safe_partial([Actor-Move], Occupied, PassThrough, [Actor-Part]) -> Next = [Actor-Part|Selected]
     ; Next = Selected ),
-    accept_moves(Rest, AllowPartial, Next, Stationary, Travel).
+    accept_moves(Rest, AllowPartial, Next, Stationary, PassThrough, Travel).
 
 travel_selected(Selected, Actor-_) :- memberchk(Actor-_, Selected).
 
-travel_clear([]).
-travel_clear([_-Move|Rest]) :- safe_travel(Move, Rest), travel_clear(Rest).
+travel_clear(Travel) :- travel_clear(Travel, []).
 
-safe_travel(travel(From,To,Kind), Others) :-
+travel_clear([], _).
+travel_clear([Move|Rest], PassThrough) :-
+    safe_travel(Move, Rest, PassThrough), travel_clear(Rest, PassThrough).
+
+safe_travel(Actor-travel(From,To,Kind), Others, PassThrough) :-
     travel_start(Kind, From, To, Start),
-    forall(member(_-travel(OtherFrom,OtherTo,OtherKind), Others),
-           ( travel_start(OtherKind, OtherFrom, OtherTo, OtherStart),
+    forall(member(Other-travel(OtherFrom,OtherTo,OtherKind), Others),
+           ( ( memberchk(Actor-Other,PassThrough) ; memberchk(Other-Actor,PassThrough) ) -> true
+           ; travel_start(OtherKind, OtherFrom, OtherTo, OtherStart),
              paths_clear(Start,To,OtherStart,OtherTo) )).
 
 % 传送仅占用落点。

@@ -147,11 +147,14 @@ class Board(tk.Canvas):
             l, t, r, b = room["bounds"]
             x0, y0 = self.point(l, t)
             x1, y1 = self.point(r, b)
-            own = room["base"] == "player"
-            enemy = room["base"] == "ai"
-            observed_by_player = room["id"] == self.state["room"]
-            fill = "#193c40" if own else "#472f39" if enemy else "#2c3544" if observed_by_player else "#232f40"
-            outline = PLAYER if observed_by_player else WALL
+            room_id = room["id"]
+            is_spawn = room_id in self.state["spawn_rooms"]
+            own = is_spawn and room["base"] == "player"
+            enemy = is_spawn and room["base"] == "ai"
+            is_exit = room_id == self.state["exit_room"]
+            observed_by_player = room_id == self.state["room"]
+            fill = "#3e3829" if is_exit else "#193c40" if own else "#472f39" if enemy else "#2c3544" if observed_by_player else FLOOR
+            outline = RELIC if is_exit else PLAYER if observed_by_player else WALL
             self.create_rectangle(x0, y0, x1, y1, fill=fill, outline=outline, width=2)
             if observed_by_player or own or enemy:
                 for row in range(1, 5):
@@ -159,8 +162,9 @@ class Board(tk.Canvas):
                     self.create_line(x0+2, seam, x1-2, seam, fill="#20252d")
                     offset = (.27 if row % 2 else .62)*(x1-x0)
                     self.create_line(x0+offset, seam, x0+offset, seam+(y1-y0)/5-2, fill="#20252d")
-            label = "你的撤离点" if own else "AI 撤离点" if enemy else room["id"].replace("room", "房间 ")
-            self.create_text((x0+x1)/2, y0+18, text=label, fill=TEXT if own or enemy else MUTED,
+            label = "共同撤离点" if is_exit else "你的出生点" if own else "AI 出生点" if enemy else room_id.replace("room", "房间 ")
+            color = RELIC if is_exit else TEXT if own or enemy else MUTED
+            self.create_text((x0+x1)/2, y0+18, text=label, fill=color,
                              font=(FONT, 10, "bold"))
         for door in self.board["doors"]:
             d, lo, hi = door["fixed"], door["low"], door["high"]
@@ -175,7 +179,8 @@ class Board(tk.Canvas):
             name = "商人" if npc["kind"] == "merchant" else "窃贼"
             self.token(npc["position"], "#91daa9", name, 0, npc["kind"])
         if (enemy := self.state["enemy"]) is not None:
-            self.token(enemy, RIVAL, "AI", self.state["enemy_stun"], "ai_token")
+            self.token(enemy, RIVAL, "AI", self.state["enemy_stun"], "ai_token",
+                       phased=self.state["enemy_boss_phasing"] > 0)
         if (boss := self.state["boss"]) is not None:
             x, y = self.point(*boss["position"])
             radius = boss["radius"]*self.scale
@@ -183,7 +188,8 @@ class Board(tk.Canvas):
                              outline=BOSS, dash=(3, 3), tags=("boss_range",))
             self.token(boss["position"], BOSS, "莫诺陶洛斯", boss["stun"], "boss_token")
         if not self.state["exited"]:
-            self.token(self.state["position"], PLAYER, "你", self.state["stun"], "player_token")
+            self.token(self.state["position"], PLAYER, "你", self.state["stun"], "player_token",
+                       phased=self.state["boss_phasing"] > 0)
         if self.state["status"] != "running":
             self.result(width/2, height/2)
 
@@ -205,14 +211,16 @@ class Board(tk.Canvas):
         self.create_oval(x-size, y-size, x+size, y+size, outline=PICKUP_RANGE, width=1.5,
                          tags=("player_pickup_range",))
 
-    def token(self, xy, color, label, stun, tag):
+    def token(self, xy, color, label, stun, tag, phased=False):
         x, y = self.point(*xy)
         size = 5 if tag == "player_token" else 4
         label_x = x+12
-        self.create_oval(x-size, y-size, x+size, y+size, fill=color, outline="", tags=(tag,))
+        self.create_oval(x-size, y-size, x+size, y+size, fill="" if phased else color,
+                         outline=color if phased else "", dash=(2, 2) if phased else (), tags=(tag,))
         self.create_text(label_x, y, anchor="w", fill=color, text=label, font=(FONT, 9, "bold"))
         if stun:
-            self.create_text(label_x, y+14, anchor="w", fill=color, text=f"眩晕 {stun}", font=(FONT, 9, "bold"))
+            effect = f"眩晕 {stun} · 虚化" if phased else f"眩晕 {stun}"
+            self.create_text(label_x, y+14, anchor="w", fill=color, text=effect, font=(FONT, 9, "bold"))
 
     def result(self, x, y):
         if self.state["status"] == "draw":
@@ -600,7 +608,7 @@ class GameWindow:
         hint = interaction_label(options[0]) if len(options) == 1 else "附近交互" if options else "交互"
         self.interact_button.config(text=f"{hint} E")
         title = "已撤离 · 等待结算" if state["exited"] else "搜集财富"
-        details = [f"{state['room']} · 金币 {state['gold']}"]
+        details = [f"{state['room']} · 金币 {state['gold']}", f"共同撤离房 · {state['exit_room']}"]
         if any(option["type"] == "steal" for option in options):
             details.append("E · 窃贼服务：视野、窃取金币")
         for field, label in (("stun", "眩晕"), ("stun_immunity", "免眩晕"),
@@ -609,13 +617,15 @@ class GameWindow:
                 details.append(f"{label} {state[field]} Tick")
         if state["fortune"]:
             details.append("下次宝箱金币翻倍")
-        if (boss := state["boss"]) is not None:
+        if state["spectator"] is not None:
+            details.extend(spectator_lines(state["spectator"]))
+        elif (boss := state["boss"]) is not None:
             if boss["stun"]:
                 details.append(f"莫诺陶洛斯眩晕 {boss['stun']} Tick")
             else:
                 target = {"player": "你", "ai": "AI", "none": "无"}.get(boss["target"], "无")
                 details.append(f"莫诺陶洛斯正在追踪 {target}")
-        if state["enemy_exited"]:
+        if state["enemy_exited"] and state["spectator"] is None:
             details.append("AI 已撤离")
         if (scores := state["scores"]) is not None:
             title = {"player": "你赢了", "ai": "AI 赢了"}.get(state["winner"], "平局")
@@ -663,6 +673,21 @@ def interaction_label(option, detailed=False):
     return name
 
 
+def spectator_lines(activity):
+    actions = {"wait": "等待", "stunned": "眩晕中", "move": "移动",
+               "collect": "拾取金币", "open": "开启宝箱", "buy": "交易",
+               "use": "使用药剂", "extract": "已撤离", "hit": "命中", "blocked": "移动受阻"}
+    ai, boss = activity["ai"], activity["boss"]
+    ai_text = actions.get(ai["action"], "等待")
+    if ai["blocked"]:
+        ai_text += " · 未完成"
+    boss_text = actions[boss["action"]]
+    if boss["target"] != "none":
+        target = {"player": "你", "ai": "AI"}[boss["target"]]
+        boss_text += f" · 目标 {target}"
+    return ["撤离房观战", f"AI · {ai_text}", f"米诺陶洛斯 · {boss_text}"]
+
+
 def event_message(event):
     kind = event["kind"]
     amount = event.get("amount", 0)
@@ -697,7 +722,7 @@ def event_message(event):
             "no_stun_target": "所选目标当前不可用",
             "bag_full": "背包已满", "stale_interaction": "交互目标已变化，请重新按 E",
             "insufficient_gold": "金币不足", "nothing_to_steal": "当前无法从 AI 窃取金币",
-            "no_exit": "探索后回己方撤离点再撤离", "extracted": "你已撤离"}.get(event.get("reason"), "动作无效")
+            "no_exit": "到本局标记的撤离房后按 E 确认", "extracted": "你已撤离"}.get(event.get("reason"), "动作无效")
 
 
 def find_swipl(explicit):

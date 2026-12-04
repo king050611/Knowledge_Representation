@@ -4,7 +4,7 @@
 :- use_module(wealth_rules).
 :- use_module(wealth_ai, [new_brain/2, next_actions/7, record_outcome/5, decision_trace/2]).
 :- use_module(game, [map_view/1]).
-:- use_module(world_map, [room_at/3, map_profile/1, select_map/1]).
+:- use_module(world_map, [room_at/3, map_profile/1, select_map/1, distance/3]).
 :- use_module(config, [game_parameter/2]).
 :- use_module(player, [player_action/3, text_command/2]).
 :- use_module(library(http/json)).
@@ -17,7 +17,8 @@ begin_match(Backend,Map,Seed,Requested,Debug,Session) :-
     once(new_state(Map,Seed,State)),
     strategy(Requested,State.seed,Profile), once(new_brain(Profile,Brain)),
     flag(wealth_match,Id,Id+1),
-    Session = session{backend:Backend,world:State,brain:Brain,id:Id,ai_debug:Debug}.
+    Session = session{backend:Backend,world:State,brain:Brain,id:Id,ai_debug:Debug,
+                      boss_activity:_{action:wait,target:none}}.
 
 strategy(random,Seed,Profile) :- !,
     Index is Seed mod 3, nth0(Index,[greedy,hunter,survivor],Profile).
@@ -31,7 +32,8 @@ advance_match(Command, Session, Next, Events) :-
     once(next_actions(State,Session.backend,Session.brain,Ai,Hunt,Brain,_)),
     resolve_wealth_round(State,Action,Ai,Hunt,After,Events),
     record_outcome(Events,State,After,Brain,Recorded),
-    Next = Session.put(_{world:After,brain:Recorded}).
+    boss_activity(State, Hunt, After, Events, BossActivity),
+    Next = Session.put(_{world:After,brain:Recorded,boss_activity:BossActivity}).
 
 session_map(State) :-
     ( map_profile(State.profile) -> true ; select_map(State.profile) ).
@@ -113,8 +115,13 @@ reply(Session, Mode, Events, Packet) :-
     coordinates(Player.at,Position),
     remaining(Tick,Player.stunned_until,Stun), remaining(Tick,Player.immune_until,Immune),
     remaining(Tick,Player.sight_until,Sight), remaining(Tick,Player.boss_until,Protection),
-    visibility(State, Player, Ai, Sight, Enemy, Boss),
-    ( Enemy == null -> EnemyStun = 0 ; remaining(Tick,Ai.stunned_until,EnemyStun) ),
+    extraction_point(State,ExitRoom,_),
+    Watch = Player.exited,
+    visibility(State, Player, Ai, Sight, Watch, Enemy, Boss),
+    spectator_activity(Watch, Session, Ai, Spectator),
+    boss_pass_through_left(State,player,Phasing),
+    ( Enemy == null -> EnemyStun = 0, EnemyPhasing = 0
+    ; remaining(Tick,Ai.stunned_until,EnemyStun), boss_pass_through_left(State,ai,EnemyPhasing) ),
     interaction_choices(State,player,Options),
     stun_targets(State,player,StunTargets),
     findall(Choice,(nth1(Index,Options,Option),choice_json(Index,Option,Choice)),Choices),
@@ -123,11 +130,13 @@ reply(Session, Mode, Events, Packet) :-
     findall(Event, event_json(Events,Event), Messages),
     game_parameter(pickup_radius,Pickup),
     status_packet(State, Status, Winner, Scores),
+    findall(Spawn,spawn_room(State,_,Spawn),Spawns),
     Public = _{ok:true,mode:Mode,tick:Tick,status:Status,winner:Winner,scores:Scores,
                position:Position,room:Room,gold:Player.gold,exited:Player.exited,
+               exit_room:ExitRoom,spawn_rooms:Spawns,spectator:Spectator,
                inventory:Player.bag,fortune:Player.profit,sight:Sight,stun_targets:StunTargets,
                stun:Stun,stun_immunity:Immune,boss_protection:Protection,
-               enemy:Enemy,enemy_stun:EnemyStun,
+               boss_phasing:Phasing, enemy:Enemy,enemy_stun:EnemyStun,enemy_boss_phasing:EnemyPhasing,
                enemy_exited:Ai.exited,boss:Boss,fixtures:Fixtures,npcs:Npcs,
                interactions:Choices,interaction_session:Session.id,events:Messages,
                ranges:_{pickup:Pickup},ai_profile:Session.brain.profile},
@@ -135,15 +144,36 @@ reply(Session, Mode, Events, Packet) :-
         decision_trace(Session.brain,Trace), Packet = Public.put(ai_decision,Trace)
     ; Packet = Public ).
 
-visibility(State, Player, Ai, Sight, Enemy, Boss) :-
-    ( Ai.exited == false, can_locate(State,Player.at,Ai.at,Sight) ->
+visibility(State, Player, Ai, Sight, Watch, Enemy, Boss) :-
+    ( Ai.exited == false, ( Watch == true ; can_locate(State,Player.at,Ai.at,Sight) ) ->
         coordinates(Ai.at,Enemy)
     ; Enemy = null ),
-    ( can_locate(State,Player.at,State.boss.at,Sight) ->
+    ( ( Watch == true ; can_locate(State,Player.at,State.boss.at,Sight) ) ->
         coordinates(State.boss.at,At), wealth_rule(boss_radius,Radius),
         boss_stun_left(State,Stun),
         Boss = _{position:At,target:State.boss.target,radius:Radius,stun:Stun}
     ; Boss = null ).
+
+spectator_activity(false, _, _, null).
+spectator_activity(true, Session, Ai, _{ai:_{action:Action,blocked:Blocked},boss:Boss}) :-
+    Brain = Session.brain,
+    ( Ai.exited == true -> Action = extract
+    ; Brain.intent == stunned -> Action = stunned
+    ; Brain.selected == ready -> Action = wait
+    ; functor(Brain.selected,Action,_) ),
+    ( ( Brain.result = failed(_) ; Action == move, Brain.blocked > 0 ) -> Blocked = true
+    ; Blocked = false ),
+    Boss = Session.boss_activity.
+
+boss_activity(Before, hunt(Locked,Step), After, Events, _{action:Action,target:Target}) :-
+    ( memberchk(boss_hit(Victim,_),Events) -> Action = hit, Target = Victim
+    ; Target = Locked,
+      ( Step = move(_) ->
+          distance(Before.boss.at,After.boss.at,Gap),
+          ( Gap > 0 -> Action = move ; Action = blocked )
+      ; boss_stun_left(After,Stun), Stun > 0 -> Action = stunned
+      ; Action = wait )
+    ).
 
 can_locate(State, From, To, Sight) :-
     ( Sight > 0 -> true ; visible(From,To,State) ).
@@ -208,13 +238,18 @@ start :-
 help :-
     writeln('n/s/east/w | move X Y | interact/e | use stun [ai|boss] / use fortune | wait | look | help | quit'),
     writeln('Collect floor coins and open chests. At the thief, use interact or buy steal.'),
-    writeln('Return to your own base after exploring and choose Extract.').
+    writeln('Go to the shared extraction room and choose Extract.').
 
 show(Session) :-
     reply(Session,player,[],View),
     format('Tick ~w | ~w ~w | gold=~w | bag=~w | stun=~w | sight=~w | AI=~w | boss=~w~n',
            [View.tick,View.room,View.position,View.gold,View.inventory,View.stun,
             View.sight,View.enemy,View.boss]),
+    format('Extraction room: ~w~n',[View.exit_room]),
+    ( is_dict(View.spectator) ->
+        format('AI last action: ~w | Minotaur last action: ~w (target ~w)~n',
+               [View.spectator.ai.action,View.spectator.boss.action,View.spectator.boss.target])
+    ; true ),
     ( View.exited == true -> writeln('You have extracted. Wait for the opponent or the deadline.') ; true ),
     ( View.status == running -> true
     ; format('Result ~w | winner=~w | scores=~w~n',[View.status,View.winner,View.scores]) ).

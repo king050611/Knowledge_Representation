@@ -1,17 +1,19 @@
 :- module(relic_rush_wealth_rules,
           [ new_state/3, resolve_wealth_round/6, wealth_rule/2, contestant/2,
-            runner/3, interaction_choices/3, visible/3,
-            boss_eligible/2, boss_target/3, boss_stun_left/2, stun_targets/3, remaining/3 ]).
+            runner/3, extraction_point/3, spawn_room/3, interaction_choices/3, visible/3,
+            boss_eligible/2, boss_target/3, boss_stun_left/2, boss_pass_through_left/3,
+            stun_targets/3, remaining/3 ]).
 
 :- use_module(config, [game_parameter/2]).
 :- use_module(world_map, [select_map/1, room/2, room_at/3, room_center/2, base/3,
                           within_sight/3, distance/3, safe_drop/2, passage/3]).
-:- use_module(round_rules, [movement_step/5, travel_in_order/3]).
+:- use_module(round_rules, [movement_step/5, travel_in_order/4]).
 :- use_module(planner, [plan_route/5]).
-:- use_module(library(random), [getrand/1, setrand/1, random_between/3, random_member/2,
+:- use_module(library(random), [getrand/1, setrand/1, random_between/3, random_member/2, random_select/3,
                                random_permutation/2]).
 
-wealth_rule(boss_speed, 9).
+wealth_rule(boss_speed, Speed) :-
+    game_parameter(move_speed, RunnerSpeed), Speed is RunnerSpeed * 13 / 10.
 wealth_rule(boss_radius, 11).
 wealth_rule(boss_stun, 10).
 wealth_rule(boss_cooldown, 10).
@@ -24,6 +26,8 @@ wealth_rule(steal_fee_percent, 40).
 wealth_rule(trap_stun, 6).
 wealth_rule(trap_gold_percent, 30).
 wealth_rule(ai_goal, 12).
+wealth_rule(chest_room_percent, 67).
+wealth_rule(coin_room_percent, 50).
 
 contestant(player, ai).
 contestant(ai, player).
@@ -39,37 +43,40 @@ initial_state(Profile, Seed, State) :-
     relocate(merchant, none, Merchant), relocate(thief, none, Thief),
     findall(Room, (room(Room,_), \+ base(_,Room,_)), Rooms),
     random_member(BossRoom, Rooms), room_center(BossRoom, BossAt),
-    starting_loot(Rooms, Chests, Piles, NextPile),
+    random_select(Exit, Rooms, LootRooms),
+    starting_loot(LootRooms, Supply, Chests, Piles, NextPile),
     game_parameter(max_ticks, Limit), getrand(Random),
     State = wealth{profile:Profile, seed:Seed, tick:0, limit:Limit, status:running,
                    actors:[player-Player,ai-Ai], boss:boss{at:BossAt,target:none,stunned_until:0},
-                   npcs:[merchant-Merchant,thief-Thief], chests:Chests, piles:Piles,
-                   next_pile:NextPile, random:Random}.
+                   exit_room:Exit, npcs:[merchant-Merchant,thief-Thief], chests:Chests, piles:Piles,
+                   supply:Supply, next_pile:NextPile, random:Random}.
 
 initial_runner(Id, Runner) :-
     once(base(Id, _, At)), game_parameter(initial_gold, Gold),
     Runner = runner{at:At, gold:Gold, bag:[], profit:false, sight_until:0,
-                    stunned_until:0, immune_until:0, boss_until:0,
+                    stunned_until:0, immune_until:0, boss_until:0, boss_pass_until:0,
                     explored:false, exited:false}.
 
-starting_loot(Rooms, Chests, Piles, NextPile) :-
-    length(Rooms, Count), BonusCount is Count//2,
+starting_loot(Rooms, supply(ChestRooms,CoinRooms), Chests, Piles, NextPile) :-
+    length(Rooms, Count),
+    percentage(Count,chest_room_percent,ChestCount),
+    percentage(Count,coin_room_percent,CoinCount),
+    random_subset(Rooms,ChestCount,ChestRooms),
+    random_subset(Rooms,CoinCount,CoinRooms),
+    maplist(room_chest, ChestRooms, Chests),
+    findall(Pile, (nth1(Key,CoinRooms,Room), starting_coins(Room,Key,Pile)), Piles),
+    NextPile is CoinCount+1.
+
+random_subset(Rooms, Count, Selected) :-
     random_permutation(Rooms, Shuffled),
-    length(DoubleChests, BonusCount), append(DoubleChests, _, Shuffled),
-    maplist(room_chests(DoubleChests), Rooms, Groups), append(Groups, Chests),
-    findall(Pile, (nth1(Key, Rooms, Room), starting_coins(Room, Key, Pile)), Piles),
-    NextPile is Count+1.
+    length(Selected, Count),
+    append(Selected, _, Shuffled).
 
-room_chests(DoubleChests, Room, [First|More]) :-
-    initial_chest(Room, 1, -18, First),
-    ( memberchk(Room, DoubleChests) -> initial_chest(Room, 2, 18, Second), More = [Second]
-    ; More = [] ).
-
-initial_chest(Room, Slot, Offset, chest(Key, position(X,Y), closed)) :-
-    atomic_list_concat([Room,Slot], '-', Key),
+room_chest(Room, chest(Key, position(X,Y), closed)) :-
+    atomic_list_concat([Room,1], '-', Key),
     room_center(Room, position(CX,CY)),
     random_between(-19,19,DX), random_between(-4,4,DY),
-    X is CX+DX, Y is CY+Offset+DY.
+    X is CX+DX, Y is CY-18+DY.
 
 starting_coins(Room, Key, pile(Key, position(X,Y), Gold)) :-
     room_center(Room, position(CX,Y)),
@@ -83,6 +90,12 @@ relocate(Kind, Previous, At) :-
     At = position(PX,Y).
 
 runner(State, Id, Runner) :- memberchk(Id-Runner, State.actors).
+
+extraction_point(State, Room, At) :-
+    Room = State.exit_room, room_center(Room, At).
+
+spawn_room(State, Id, Room) :-
+    base(Id,Room,_), runner(State,Id,Runner), Runner.explored == false.
 
 set_runner(State, Id, Runner, After) :-
     selectchk(Id-_, State.actors, Id-Runner, Actors),
@@ -103,8 +116,8 @@ interaction_choices(State, Id, Options) :-
         findall(Option, interaction(State,Id,Runner,Option), Options)
     ; Options = [] ).
 
-interaction(State, Id, Runner, option(extract,extract,At,none)) :-
-    Runner.explored == true, base(Id,Room,At), at_room(Runner.at,Room), State.status == running.
+interaction(State, _, Runner, option(extract,extract,At,none)) :-
+    can_extract(State,Runner,At).
 interaction(State, _, Runner, option(open(Key),chest,At,none)) :-
     member(chest(Key,At,closed), State.chests),
     game_parameter(interaction_radius, Radius), within_sight(Runner.at,At,Radius).
@@ -119,6 +132,9 @@ interaction(State, Id, Runner, option(buy(steal),steal,At,Fee)) :-
     near_npc(State,thief,Runner.at,At),
     contestant(Id, Other), runner(State,Other,Opponent), Opponent.exited == false,
     percentage(Runner.gold,steal_fee_percent,Fee).
+
+can_extract(State, Runner, At) :-
+    Runner.explored == true, extraction_point(State,Room,At), at_room(Runner.at,Room).
 
 near_npc(State, Kind, From, At) :-
     memberchk(Kind-At, State.npcs),
@@ -141,6 +157,9 @@ stun_target(_, _, boss).
 boss_stun_left(State, Left) :-
     boss_stunned_until(State.boss,Until), remaining(State.tick,Until,Left).
 
+boss_pass_through_left(State, Id, Left) :-
+    runner(State,Id,Actor), remaining(State.tick,Actor.boss_pass_until,Left).
+
 boss_stunned_until(Boss, Until) :-
     ( get_dict(stunned_until,Boss,Limit) -> Until = Limit ; Until = 0 ).
 
@@ -161,7 +180,7 @@ wealth_round(Before, Player, Ai, Boss, After, Events) :-
     boss_phase(Before, Acted, Boss, Hunted, BossEvents),
     settlement(Hunted, Finished, ResultEvents),
     append([TravelEvents,ExitEvents,ActionEvents,BossEvents,ResultEvents],Events),
-    After = Finished.
+    refresh_loot(Before, Finished, After).
 
 move_roles(Before, Ordered, hunt(Target,Step), Moved, Events) :-
     pairs_keys(Ordered, Priorities), append(Priorities,[boss],Order),
@@ -173,7 +192,8 @@ move_roles(Before, Ordered, hunt(Target,Step), Moved, Events) :-
     ; BossAt = Before.boss.at ),
     append(Attempts,[boss-travel(Before.boss.at,BossAt,none)],Proposals),
     include(on_map(Proposals),Order,Moving),
-    travel_in_order(Moving,Proposals,Travel),
+    boss_pass_through_pairs(Before, PassThrough),
+    travel_in_order(Moving,Proposals,PassThrough,Travel),
     memberchk(boss-travel(_,NewBoss,_),Travel),
     maplist(arrival(Travel),Before.actors,Actors),
     findall(rejected(Id,Reason),
@@ -183,6 +203,57 @@ move_roles(Before, Ordered, hunt(Target,Step), Moved, Events) :-
     Tick is Before.tick+1,
     Boss = Before.boss.put(_{at:NewBoss,target:Target}),
     Moved = Before.put(_{actors:Actors,boss:Boss,tick:Tick}).
+
+boss_pass_through_pairs(State, PassThrough) :-
+    game_parameter(collision_radius, Radius),
+    findall(boss-Id,
+            ( member(Id-Runner,State.actors), Runner.exited == false,
+              ( State.tick < Runner.boss_pass_until -> true
+              % A pair already overlapping when phasing ends must be able to separate.
+              ; distance(State.boss.at,Runner.at,Gap), Gap < Radius ) ),
+            PassThrough).
+
+refresh_loot(Before, In, Out) :-
+    ( In.status == running ->
+        findall(Room, (spawn_room(Before,Id,Room), \+ spawn_room(In,Id,Room)), Released),
+        foldl(release_spawn_supplies, Released, In, Opened),
+        refresh_empty_rooms(Opened, Out)
+    ; Out = In ).
+
+refresh_empty_rooms(In, Out) :-
+    ( game_parameter(refresh_interval,Interval), 0 is In.tick mod Interval ->
+        findall(Room, (room(Room,_), vacant_and_depleted(In,Room)), Rooms),
+        foldl(stock_room, Rooms, In, Out)
+    ; Out = In ).
+
+release_spawn_supplies(Room, In, Out) :-
+    In.supply = supply(Chests,Coins),
+    stock_room(Room, In.put(supply,supply([Room|Chests],[Room|Coins])), Out).
+
+vacant_and_depleted(State, Room) :-
+    Room \== State.exit_room,
+    State.supply = supply(Chests,Coins),
+    ( memberchk(Room,Chests) -> true ; memberchk(Room,Coins) ),
+    \+ spawn_room(State,_,Room),
+    \+ at_room(State.boss.at,Room),
+    \+ ( member(_-Runner,State.actors), Runner.exited == false, at_room(Runner.at,Room) ),
+    \+ ( member(chest(_,At,closed),State.chests), at_room(At,Room) ),
+    \+ ( member(pile(_,At,_),State.piles), at_room(At,Room) ).
+
+stock_room(Room, In, Out) :-
+    In.supply = supply(ChestRooms,CoinRooms),
+    ( memberchk(Room,ChestRooms) ->
+        exclude(chest_in(Room), In.chests, Elsewhere),
+        room_chest(Room, Chest),
+        Stocked = In.put(chests,[Chest|Elsewhere])
+    ; Stocked = In ),
+    ( memberchk(Room,CoinRooms) ->
+        starting_coins(Room,Stocked.next_pile,Pile),
+        Next is Stocked.next_pile+1,
+        Out = Stocked.put(_{piles:[Pile|Stocked.piles],next_pile:Next})
+    ; Out = Stocked ).
+
+chest_in(Room, chest(_,At,_)) :- at_room(At,Room).
 
 on_map(Travel, Id) :- memberchk(Id-_,Travel).
 
@@ -203,7 +274,7 @@ extraction(Before, Id-extract, stage(In,Events), stage(Out,Updated)) :- !,
     runner(Before,Id,Actor),
     ( Actor.exited == true -> Out = In, Result = rejected(Id,extracted)
     ; \+ active(Actor,Before.tick) -> Out = In, Result = rejected(Id,stunned)
-    ; Actor.explored == true, once(base(Id,Room,_)), at_room(Actor.at,Room) ->
+    ; can_extract(Before,Actor,_) ->
         set_runner(In,Id,Actor.put(exited,true),Out), Result = extracted(Id,Actor.gold)
     ; Out = In, Result = rejected(Id,no_exit) ),
     append(Events,[Result],Updated).
@@ -338,7 +409,12 @@ stun_runner(In, Id, Actor, Duration, Out) :-
     ( In.tick < Actor.boss_until ->
         wealth_rule(boss_cooldown,Cooldown), BossUntil is max(Actor.boss_until,Until+Cooldown)
     ; BossUntil = Actor.boss_until ),
-    set_runner(In,Id,Actor.put(_{stunned_until:Until,immune_until:Immune,boss_until:BossUntil}),Out).
+    BeforeTick is In.tick-1,
+    ( BeforeTick < Actor.boss_pass_until -> PassUntil = Until
+    ; PassUntil = Actor.boss_pass_until ),
+    Updated = Actor.put(_{stunned_until:Until,immune_until:Immune,boss_until:BossUntil,
+                          boss_pass_until:PassUntil}),
+    set_runner(In,Id,Updated,Out).
 
 boss_eligible(State, Id) :-
     member(Id-Actor,State.actors), Actor.exited == false, State.tick >= Actor.boss_until.
@@ -376,7 +452,8 @@ boss_phase(Before, In, hunt(Locked,_), Out, Events) :-
         stun_runner(Reduced,Target,Debited,Stun,Stunned),
         runner(Stunned,Target,Disabled), wealth_rule(boss_cooldown,Cooldown),
         Protected is Disabled.stunned_until+Cooldown,
-        set_runner(Stunned,Target,Disabled.put(boss_until,Protected),Immunity),
+        ProtectedActor = Disabled.put(_{boss_until:Protected,boss_pass_until:Disabled.stunned_until}),
+        set_runner(Stunned,Target,ProtectedActor,Immunity),
         add_pile(Immunity,Actor.at,Loss,Dropped),
         boss_target(Dropped,none,Next),
         Out = Dropped.put(boss,Dropped.boss.put(target,Next)),

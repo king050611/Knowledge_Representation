@@ -1,7 +1,7 @@
 :- use_module('../src/wealth_rules').
 :- use_module('../src/wealth_ai', [new_brain/1,next_actions/7]).
 :- use_module('../src/wealth_game', [begin_match/4,advance_match/4,request_json/5]).
-:- use_module('../src/world_map', [room_at/3,within_sight/3]).
+:- use_module('../src/world_map', [base/3,room_at/3,within_sight/3]).
 :- use_module(library(http/json), [atom_json_dict/3]).
 :- use_module(library(plunit)).
 
@@ -13,22 +13,102 @@ test(two_competitors_two_neutrals_and_one_boss) :-
     assertion(First.actors = [player-_,ai-_]),
     assertion(First.npcs = [merchant-_,thief-_]),
     assertion(First.boss.target == none),
-    assertion(length(First.piles,16)),
-    assertion(length(First.chests,24)),
-    assertion(First.next_pile == 17).
+    assertion(length(First.piles,7)),
+    assertion(length(First.chests,10)),
+    assertion(First.next_pile == 8).
 
-test(bonus_chests_in_one_room_can_each_be_opened) :-
+test(exit_room_is_seeded_shared_and_excludes_both_spawns) :-
+    findall(Room,
+            ( between(1,12,Seed), new_state(dungeon,Seed,State),
+              extraction_point(State,Room,At), position_room(At,Room),
+              assertion(\+ base(_,Room,_)) ), Rooms),
+    length(Rooms,12), sort(Rooms,[_,_|_]).
+
+test(exit_has_no_opening_or_refreshed_loot, [forall(member(Map,[classic,dungeon]))]) :-
+    new_state(Map,42,Opening),
+    extraction_point(Opening,Exit,_),
+    loot_in_room(Opening,Exit,[],[]),
+    % Clear all supplies to force a refresh and put the boss outside the exit.
+    base(ai,_,BossAt),
+    State = Opening.put(_{tick:29,chests:[],piles:[],boss:Opening.boss.put(at,BossAt)}),
+    empty_round(State,wait,wait,After,[]),
+    assertion(After.chests \== []), assertion(After.piles \== []),
+    loot_in_room(After,Exit,[],[]).
+
+test(entering_exit_keeps_local_vision_and_successful_extraction_starts_spectating) :-
+    begin_match(none,classic,42,Initial), World = Initial.world,
+    change(World,player,_{at:position(95,50),explored:true},PlayerReady),
+    change(PlayerReady,ai,_{at:position(250,150),stunned_until:8},Both),
+    Boss = World.boss.put(at,position(250,250)),
+    Scene = Both.put(_{exit_room:room4,boss:Boss,
+                       chests:[chest(remote,position(250,155),closed)],piles:[]}),
+    Session = Initial.put(world,Scene),
+    packet(Session,Outside),
+    assertion(Outside.spectator == null), assertion(Outside.boss == null),
+    assertion(Outside.enemy == null),
+    advance_match(move(105,50),Session,Entered,_), packet(Entered,AtExit),
+    assertion(AtExit.room == room4), assertion(AtExit.exited == false),
+    assertion(AtExit.spectator == null), assertion(AtExit.enemy == null),
+    assertion(AtExit.boss == null),
+    advance_match(extract,Entered,Exited,Events),
+    assertion(memberchk(extracted(player,1),Events)),
+    packet(Exited,Watching),
+    assertion(Watching.exited == true), assertion(Watching.enemy == [250,150]),
+    assertion(Watching.spectator.ai.action == stunned),
+    assertion(Watching.spectator.boss.action == move),
+    assertion(Watching.spectator.boss.target == ai),
+    assertion(Watching.fixtures == []), assertion(\+ get_dict(ai_decision,Watching,_)),
+    advance_match(wait,Exited,After,_), packet(After,PostExit),
+    assertion(is_dict(PostExit.spectator)),
+    assertion(PostExit.enemy == [250,150]).
+
+test(leaving_spawn_creates_loot_and_depleted_empty_spawn_restocks) :-
+    new_state(classic,42,Start),
+    assertion(spawn_room(Start,player,room2)), assertion(spawn_room(Start,ai,room7)),
+    loot_in_room(Start,room2,[],[]),
+    locate(Start,player,position(50,105),AtDoor),
+    empty_round(AtDoor,move(position(50,95)),wait,Left,[]),
+    assertion(\+ spawn_room(Left,player,room2)), assertion(spawn_room(Left,ai,room7)),
+    loot_in_room(Left,room2,[chest(_,_,closed)],[pile(_,_,_)]),
+    exclude(in_room(room2),Left.chests,Chests),
+    exclude(in_room(room2),Left.piles,Piles),
+    Depleted = Left.put(_{tick:29,chests:Chests,piles:Piles}),
+    locate(Depleted,player,position(50,150),Occupied),
+    empty_round(Occupied,wait,wait,StillEmpty,[]),
+    loot_in_room(StillEmpty,room2,[],[]),
+    empty_round(Depleted,wait,wait,Refilled,[]),
+    loot_in_room(Refilled,room2,[chest(_,_,closed)],[pile(_,_,_)]),
+    loot_in_room(Refilled,room7,[],[]).
+
+test(minotaur_moves_thirteen_when_runner_moves_ten) :-
+    new_state(classic,42,Opening),
+    State = Opening.put(boss,Opening.boss.put(at,position(20,50))),
+    locate(State,player,position(20,60),Before),
+    resolve_wealth_round(Before,move(position(80,60)),wait,hunt(none,move(position(80,50))),After,_),
+    runner(After,player,Player), Player.at = position(P,60), After.boss.at = position(B,50),
+    assertion(P =:= 30), assertion(B =:= 33).
+
+test(sparse_supply_refills_only_its_assigned_rooms_and_types) :-
+    new_state(classic,42,Opening),
+    assertion(length(Opening.chests,3)), assertion(length(Opening.piles,2)),
+    Opening.supply = supply(ChestRooms,CoinRooms),
+    base(ai,_,BossAt),
+    Empty = Opening.put(_{tick:29,chests:[],piles:[],boss:Opening.boss.put(at,BossAt)}),
+    empty_round(Empty,wait,wait,Refilled,[]),
+    findall(Room,(member(chest(_,At,closed),Refilled.chests),position_room(At,Room)),ChestSpots),
+    findall(Room,(member(pile(_,At,_),Refilled.piles),position_room(At,Room)),CoinSpots),
+    msort(ChestSpots,ExpectedChests), msort(ChestRooms,ExpectedChests),
+    msort(CoinSpots,ExpectedCoins), msort(CoinRooms,ExpectedCoins).
+
+test(separate_chest_ids_can_each_be_opened) :-
     new_state(classic,42,State),
-    assertion(length(State.chests,9)), assertion(length(State.piles,6)),
-    once((select(chest(First,At,closed),State.chests,Rest),
-          member(chest(Second,OtherAt,closed),Rest),
-          position_room(At,Room), position_room(OtherAt,Room))),
-    assertion(First \== Second), assertion(At \== OtherAt),
-    locate(State,player,At,Ready),
+    First = first, Second = second, At = position(140,250), OtherAt = position(150,250),
+    Scene = State.put(chests,[chest(First,At,closed),chest(Second,OtherAt,closed)]),
+    change(Scene,player,_{at:At,explored:true},Ready),
     empty_round(Ready,open(First),wait,Opened,[opened(player,_)]),
     assertion(memberchk(chest(Second,OtherAt,closed),Opened.chests)),
     locate(Opened,player,OtherAt,Next),
-    Tick is max(Next.tick,6),
+    runner(Next,player,Player), Tick is max(Next.tick,Player.stunned_until),
     empty_round(Next.put(tick,Tick),open(Second),wait,After,[opened(player,_)]),
     assertion(memberchk(chest(First,At,open),After.chests)),
     assertion(memberchk(chest(Second,OtherAt,open),After.chests)).
@@ -205,6 +285,43 @@ test(boss_hits_for_sixty_percent_then_switches_and_respects_both_timers) :-
     boss_target(Moved.put(tick,21),none,player),
     boss_target(Hit.put(tick,21),ai,player).
 
+test(boss_walks_through_its_stunned_victim_on_the_way_to_the_other_runner) :-
+    hunt_state(Opening),
+    change(Opening,ai,_{at:position(190,250),stunned_until:10},Before),
+    resolve_wealth_round(Before,wait,wait,hunt(player,wait),Hit,[boss_hit(player,12)]),
+    boss_pass_through_left(Hit,player,10),
+    boss_pass_through_left(Hit,ai,0),
+    begin_match(none,classic,42,Session), packet(Session.put(world,Hit),Packet),
+    assertion(Packet.boss_phasing == 10),
+    assertion(Packet.enemy_boss_phasing == 0),
+    new_brain(Brain),
+    next_actions(Hit,none,Brain,wait,Hunt,_,_),
+    resolve_wealth_round(Hit,wait,wait,Hunt,Chasing,[]),
+    Chasing.boss.at = position(X,250), assertion(X =:= 163),
+    runner(Chasing,player,Player), assertion(Player.at == position(154,250)).
+
+test(phased_victim_still_blocks_other_runner_and_can_separate_from_boss_on_recovery) :-
+    hunt_state(Opening), locate(Opening,ai,position(161,250),Before),
+    resolve_wealth_round(Before,wait,wait,hunt(player,wait),Hit,[boss_hit(player,12)]),
+    empty_round(Hit,wait,move(position(145,250)),Crowded,[]),
+    runner(Crowded,ai,Ai), Ai.at = position(AX,250), assertion(AX >= 155),
+    runner(Crowded,player,Victim),
+    Boss = Crowded.boss.put(at,Victim.at),
+    locate(Crowded,ai,position(190,250),Spaced),
+    Recover = Spaced.put(_{tick:Victim.stunned_until,boss:Boss}),
+    boss_pass_through_left(Recover,player,0),
+    resolve_wealth_round(Recover,move(position(138,250)),wait,hunt(ai,move(position(190,250))),After,[]),
+    After.boss.at = position(BX,250), assertion(BX =:= 167),
+    runner(After,player,Recovered), Recovered.at = position(PX,250), assertion(PX =:= 144).
+
+test(stun_from_another_source_does_not_let_boss_pass_through) :-
+    hunt_state(Opening),
+    change(Opening,player,_{stunned_until:10},Stunned),
+    locate(Stunned,ai,position(190,250),Before),
+    boss_pass_through_left(Before,player,0),
+    resolve_wealth_round(Before,wait,wait,hunt(ai,move(position(190,250))),After,_),
+    After.boss.at = position(X,250), assertion(X =< 153).
+
 test(boss_can_hit_a_nearby_eligible_runner_when_the_lock_is_out_of_range) :-
     hunt_state(State), locate(State,ai,position(247,250),Ready),
     resolve_wealth_round(Ready,wait,wait,hunt(ai,wait),Hit,[boss_hit(player,12)]),
@@ -231,8 +348,16 @@ test(a_dropped_pile_is_spendable_once) :-
 test(extraction_freezes_score_and_compares_two_successful_extractions) :-
     new_state(classic,42,State),
     empty_round(State,extract,wait,_,[rejected(player,no_exit)]),
-    change(State,player,_{explored:true,gold:9},First),
-    change(First,ai,_{explored:true,gold:10},Both),
+    change(State,player,_{explored:true,gold:9},AtSpawn),
+    empty_round(AtSpawn,extract,wait,_,[rejected(player,no_exit)]),
+    extraction_point(State,Room,position(X,Y)), OtherX is X+3,
+    change(AtSpawn,player,_{at:position(X,Y)},First),
+    change(First,ai,_{at:position(OtherX,Y),explored:true,gold:10},Both),
+    position_room(position(OtherX,Y),Room),
+    interaction_choices(Both,player,PlayerChoices),
+    interaction_choices(Both,ai,AiChoices),
+    assertion(memberchk(option(extract,extract,position(X,Y),none),PlayerChoices)),
+    assertion(memberchk(option(extract,extract,position(X,Y),none),AiChoices)),
     empty_round(Both,extract,wait,Exited,[extracted(player,9)]),
     assertion(Exited.status == running),
     assertion(\+ boss_eligible(Exited,player)),
@@ -242,8 +367,9 @@ test(extraction_freezes_score_and_compares_two_successful_extractions) :-
 
 test(tied_extractions_and_deadline_disqualify_actors_left_behind) :-
     new_state(classic,42,State),
-    change(State,player,_{explored:true,gold:7},P),
-    change(P,ai,_{explored:true,gold:7},Both),
+    extraction_point(State,_,position(X,Y)), OtherX is X+3,
+    change(State,player,_{at:position(X,Y),explored:true,gold:7},P),
+    change(P,ai,_{at:position(OtherX,Y),explored:true,gold:7},Both),
     empty_round(Both,extract,extract,Tied,Events),
     assertion(Tied.status == draw), assertion(memberchk(settled(draw),Events)),
     change(Both,ai,_{gold:500},Unextracted),
@@ -274,8 +400,8 @@ finish(State, Brain, Final) :-
 
 hunt_state(State) :-
     new_state(classic,42,Opening),
-    change(Opening,player,_{at:position(154,250),gold:20},P),
-    locate(P,ai,position(150,258),Both),
+    change(Opening,player,_{at:position(154,250),gold:20,explored:true},P),
+    change(P,ai,_{at:position(150,258),explored:true},Both),
     State = Both.put(boss,boss{at:position(150,250),target:none}).
 
 packet(Session, Result) :-
@@ -290,6 +416,12 @@ change(State,Id,Fields,After) :-
     runner(State,Id,Actor), put_dict(Fields,Actor,Updated),
     selectchk(Id-Actor,State.actors,Id-Updated,Actors),
     After = State.put(actors,Actors).
+
+loot_in_room(State,Room,Chests,Piles) :-
+    include(in_room(Room),State.chests,Chests),
+    include(in_room(Room),State.piles,Piles).
+
+in_room(Room, Fixture) :- arg(2,Fixture,At), position_room(At,Room).
 
 position_room(position(X,Y),Room) :- once(room_at(X,Y,Room)).
 

@@ -1,4 +1,4 @@
-:- use_module('../src/wealth_rules', [new_state/3,runner/3]).
+:- use_module('../src/wealth_rules', [new_state/3,extraction_point/3,runner/3]).
 :- use_module('../src/wealth_knowledge', [observe_ai/3,remember_ai/3,feedback_ai/3]).
 :- use_module('../src/wealth_decision', [decide/6,threat/3,risk_way/5]).
 :- use_module('../src/wealth_game', [begin_match/6,advance_match/4,request_json/5]).
@@ -60,7 +60,7 @@ test(deadline_overrides_high_value_loot) :-
     observation(V), room_center(room8,At),
     NearEnd = V.put(_{tick:280,coins:[coin(40,At,40)]}),
     remember_ai(NearEnd,none,B),
-    decide(greedy,B,none,job(extract,_,urgent_exit,_),[],deadline).
+    decide(greedy,B,none,job(extract,V.exit_room,urgent_exit,[step(extract,V.exit_at)]),[],deadline).
 
 test(profiles_prefer_loot_ambush_and_safety_in_same_scene) :-
     observation(V), At = V.me.at, room_center(room6,Other),
@@ -164,7 +164,9 @@ test(debug_is_per_match_and_random_profile_is_seeded) :-
 
 observation(V) :-
     new_state(classic,42,State), runner(State,ai,Ai), room_center(room7,At),
+    extraction_point(State,ExitRoom,ExitAt),
     V = observation{tick:10,limit:300,room:room7,me:Ai.put(_{at:At,explored:true,gold:5}),
+                    exit_room:ExitRoom,exit_at:ExitAt,spawn_rooms:[room2],
                     rooms:[room7],options:[],stun_targets:[],boss:unknown,player:unknown,
                     chests:[],coins:[],npcs:[]}.
 

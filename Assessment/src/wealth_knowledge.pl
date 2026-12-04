@@ -1,6 +1,7 @@
 :- module(relic_rush_wealth_knowledge, [observe_ai/3, remember_ai/3, feedback_ai/3]).
 
 :- use_module(wealth_rules, [runner/3, visible/3, interaction_choices/3, stun_targets/3,
+                            extraction_point/3, spawn_room/3,
                             boss_stun_left/2, remaining/3]).
 :- use_module(world_map, [room_at/3]).
 
@@ -8,6 +9,8 @@
 observe_ai(State, View, Ai) :-
     runner(State,ai,Ai), runner(State,player,Player), Tick = State.tick,
     position_room(Ai.at,Room),
+    extraction_point(State,ExitRoom,ExitAt),
+    findall(Spawn, spawn_room(State,_,Spawn), Spawns),
     interaction_choices(State,ai,Options), stun_targets(State,ai,Targets),
     remaining(Tick,Ai.sight_until,Sight),
     findall(chest(Id,At,Status),
@@ -25,6 +28,7 @@ observe_ai(State, View, Ai) :-
         boss_stun_left(State,Rest), Boss = seen(State.boss.at,State.boss.target,Rest)
     ; Boss = unknown ),
     View = observation{tick:Tick,limit:State.limit,room:Room,me:Ai,options:Options,
+                       exit_room:ExitRoom,exit_at:ExitAt,spawn_rooms:Spawns,
                        stun_targets:Targets,player:Opponent,boss:Boss,
                        rooms:[Room],chests:Chests,coins:Coins,npcs:Npcs}.
 

@@ -2,7 +2,7 @@
 
 :- use_module(config, [game_parameter/2]).
 :- use_module(wealth_rules, [wealth_rule/2]).
-:- use_module(world_map, [base/3, room/2, room_at/3, room_center/2, connected/2, distance/3, passage/3]).
+:- use_module(world_map, [room/2, room_at/3, room_center/2, connected/2, distance/3, passage/3]).
 :- use_module(planner, [plan_route/5]).
 :- use_module(library(heaps)).
 :- use_module(library(pairs), [pairs_values/2]).
@@ -21,7 +21,7 @@ weights(survivor, 1.3,1.0,1.05,2.0,1.4).
 
 decide(Profile, B, Held, Decision, Candidates, Reason) :-
     V = B.view,
-    base(ai,Home,At), travel_time(V.me.at,At,HomeEta),
+    Home = V.exit_room, At = V.exit_at, travel_time(V.me.at,At,HomeEta),
     Available is V.limit-V.tick,
     ( V.me.exited == true -> Choice = wait, Reason = extracted, Candidates = []
     ; V.tick < V.me.stunned_until -> Choice = wait, Reason = stunned, Candidates = []
@@ -70,7 +70,7 @@ candidate(B, _, job(loot,Room,Id,[step(use(fortune),From),step(open(Id),At)]),
     member(fact(chest(Id,At,closed),_),B.stock),
     destination(B,At,Room,Travel,RoomRisk), chest_risk(B,At,RoomRisk,Risk), Time is Travel+1.
 candidate(B, _, job(explore,Room,Room,[step(explore,At)]), values(0,4.5,0,Risk,Time)) :-
-    room(Room,_), \+ base(_,Room,_), \+ memberchk(Room,B.visited),
+    room(Room,_), \+ memberchk(Room,B.view.spawn_rooms), \+ memberchk(Room,B.visited),
     room_center(Room,At), destination(B,At,Room,Time,Risk).
 candidate(B, _, job(trade,Room,Service,[step(buy(Service),At)]), values(Gain,Info,Win,Risk,Time)) :-
     member(fact(npc(Kind,At),Tick),B.stock), B.view.tick-Tick =< 24,
@@ -92,10 +92,10 @@ candidate(B, _, job(combat,Room,ambush,[step(use(stun,opponent),At)]), values(1,
     estimate_enemy(B,Estimate), Win is min(14,11.5+Estimate), risk_level(B,Room,Risk).
 candidate(B, _, job(combat,Gate,intercept,[step(explore,At)]), values(0,2,Win,Risk,Time)) :-
     B.player_history = last(seen(Seen,Stun),Tick,vector(DX,DY)), B.view.tick-Tick =< 6,
-    position_room(Seen,Here), base(player,Home,position(HX,HY)),
+    position_room(Seen,Here), Home = B.view.exit_room, B.view.exit_at = position(HX,HY),
     Seen = position(X,Y), DX*(HX-X)+DY*(HY-Y) > 0,
     room_route(Here,Home,Route), nth1(Index,Route,Gate), Index =< 3,
-    Gate \== B.view.room, \+ base(_,Gate,_),
+    Gate \== B.view.room, \+ memberchk(Gate,B.view.spawn_rooms),
     room_center(Gate,At), travel_time(Seen,At,EnemyTime),
     destination(B,At,Gate,Time,Risk),
     Arrival is EnemyTime+Stun-(B.view.tick-Tick),
@@ -118,7 +118,7 @@ candidate(B, _, job(survive,Room,Room,[step(explore,At)]), values(0,1,Win,Risk,T
     connected(V.room,Room), room_center(Room,At), destination(B,At,Room,Time,Risk),
     Risk < Here, Win is Here+3.
 candidate(B, Eta, job(extract,Home,home,[step(extract,At)]), values(0,0,Win,Risk,Eta)) :-
-    V = B.view, V.me.explored == true, base(ai,Home,At),
+    V = B.view, V.me.explored == true, Home = V.exit_room, At = V.exit_at,
     risk_level(B,Home,Risk), risk_level(B,V.room,CurrentDanger),
     estimate_enemy(B,Enemy),
     Known is min(32,V.me.gold), Lead is min(6,max(0,V.me.gold-Enemy)),
