@@ -29,7 +29,7 @@ run_pyperplan_soln(Exe, Domain, Problem, Actions) :-
     process_wait(PID, exit(Status)),
     ( exists_file(SolnFile)
     -> read_plan_file(SolnFile, Actions)
-    ;  ( Status = exit(0)
+    ;  ( Status =:= 0
        -> throw(error(existence_error(file, SolnFile), _))
        ;  format(user_error, "~s", [Stderr]),
           throw(error(pyperplan_failed(Status), _))

@@ -1,0 +1,30 @@
+(define (domain relic-rush-team)
+  (:requirements :strips :typing)
+  (:types actor room)
+  (:predicates
+    (at ?a - actor ?r - room)
+    (link ?from ?to - room)
+    (spotter ?a - actor)
+    (courier ?a - actor)
+    (ground ?r - room)
+    (target ?r - room)
+    (surveyed ?r - room)
+    (carried ?a - actor)
+    (home ?r - room)
+    (delivered))
+  (:action move
+    :parameters (?actor - actor ?from ?to - room)
+    :precondition (and (at ?actor ?from) (link ?from ?to))
+    :effect (and (not (at ?actor ?from)) (at ?actor ?to)))
+  (:action explore_room
+    :parameters (?actor - actor ?room - room)
+    :precondition (and (spotter ?actor) (at ?actor ?room) (target ?room))
+    :effect (surveyed ?room))
+  (:action take_relic
+    :parameters (?actor - actor ?room - room)
+    :precondition (and (courier ?actor) (at ?actor ?room) (ground ?room) (surveyed ?room))
+    :effect (and (not (ground ?room)) (carried ?actor)))
+  (:action deliver_relic
+    :parameters (?actor - actor ?room - room)
+    :precondition (and (courier ?actor) (at ?actor ?room) (carried ?actor) (home ?room))
+    :effect (and (not (carried ?actor)) (delivered))))
