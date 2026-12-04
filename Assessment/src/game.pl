@@ -214,7 +214,8 @@ show(View) :-
     View.gear = gear(Bag,Reach),
     format('Tick ~w  ~w  ~w  treasure=~w  enemy=~w  status=~w~n',
            [View.tick, View.room, View.position, View.treasure, View.enemy, View.status]),
-    format('inventory=~w  stun=~w  reach=~w~n', [Bag, View.stun, Reach]).
+    format('inventory=~w  stun=~w  stun_immunity=~w  reach=~w  attack_cooldown=~w~n',
+           [Bag, View.stun, View.stun_immunity, Reach, View.attack_cooldown]).
 
 show_services(View) :-
     format('gold=~w  nearby=~w~n', [View.trade.gold,View.trade.services]),

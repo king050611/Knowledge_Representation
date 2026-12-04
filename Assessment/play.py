@@ -482,6 +482,9 @@ class GameWindow:
 
     def turn(self, action):
         if self.state and self.state["status"] == "running" and not self.busy and self.interaction_menu is None:
+            if action == "attack" and (cooldown := self.state["attack_cooldown"]):
+                self.log(f"攻击冷却中 · 剩余 {cooldown} Tick")
+                return
             self.send({"command": "turn", "action": action})
 
     def toggle_mode(self):
@@ -652,7 +655,8 @@ class GameWindow:
     def sync_buttons(self):
         active = self.state is not None and self.state["status"] == "running" and not self.busy
         for button in self.action_buttons:
-            button.config(state="normal" if active else "disabled")
+            enabled = active and (button != self.attack_button or not self.state["attack_cooldown"])
+            button.config(state="normal" if enabled else "disabled")
         bag = self.state.get("inventory", []) if self.state else []
         for kind, (button, name) in self.potion_buttons.items():
             count = bag.count(kind)
@@ -675,7 +679,9 @@ class GameWindow:
         next_refresh = f" · 刷新 {refresh}" if refresh is not None else ""
         self.tick.config(text=f"Tick {state['tick']} · 剩余 {remaining}{next_refresh}")
         ranges = state["ranges"]
-        self.attack_button.config(text=f"攻击 F · {ranges['attack']:g}")
+        cooldown = state["attack_cooldown"]
+        attack_label = f"冷却 {cooldown} Tick" if cooldown else f"{ranges['attack']:g}"
+        self.attack_button.config(text=f"攻击 F · {attack_label}")
         options = state["interactions"]
         hint = interaction_label(options[0]) if len(options) == 1 else "附近交互" if options else "交互"
         self.interact_button.config(text=f"{hint} E")
@@ -698,7 +704,7 @@ class GameWindow:
         self.title.config(text=title)
         coordinates = "，".join(f"{coordinate:.1f}" for coordinate in state["position"])
         effects = []
-        for field, label in (("stun", "眩晕"), ("reach", "射程提升")):
+        for field, label in (("stun", "眩晕"), ("stun_immunity", "免眩晕"), ("reach", "射程提升")):
             if state.get(field):
                 effects.append(f"{label} {state[field]}")
         trade = state.get("trade", {})
@@ -710,7 +716,7 @@ class GameWindow:
             details.append(" · ".join(effects))
         if state["status"] == "running" and (pickup := state.get("pickup")):
             details.append(f"距宝物 {pickup['distance']:.2f} · 拾取范围 {pickup['radius']:g}")
-        if state["status"] == "running" and state["attack"] != "none":
+        if state["status"] == "running" and not cooldown and state["attack"] != "none":
             details.append("按 F 攻击持宝者" if state["attack"] == "ready" else
                            event_message({"kind": "rejected", "reason": state["attack"]}))
         if not options and state["status"] == "running" and trade.get("npcs"):
@@ -818,6 +824,7 @@ def event_message(event):
             "no_item": "所选药剂当前不可拾取", "bag_full": "药剂背包已满",
             "no_potion": "没有这类药剂", "stale_interaction": "交互目标已变化，请重新按 E",
             "friendly_target": "持宝者是队友",
+            "attack_cooldown": "攻击冷却中",
             "attack_out_of_range": "持宝者超出攻击范围", "attack_wall": "攻击被墙体阻挡",
             "blocked": "拾取路径被挡住",
             "item_contested": "这瓶药剂已被对手抢先拾取",

@@ -40,6 +40,13 @@ test(enemy_hit_wins_over_friendly_attempt, [setup(team_state(State)),cleanup(ini
     assertion(Events == [rejected(player,friendly_target),dropped(ally)]),
     assertion(memberchk(ally-actor(position(152,250),5),Hit.actors)).
 
+test(simultaneous_hits_add_one_stun_and_cool_down_both_attackers,
+     [setup(team_state(State)),cleanup(initialize_world)]) :-
+    Before = State.put(treasure,carried(ally)),
+    resolve_round(Before,[ai-attack,opponent-attack],After,[dropped(ally)]),
+    assertion(memberchk(ally-actor(position(152,250),5),After.actors)),
+    assertion(After.attack_ready_ticks == [ai-6,opponent-6]).
+
 test(disjoint_moves_continue_during_a_collision, [setup(team_state(State)),cleanup(initialize_world)]) :-
     Actors = [player-actor(position(145,240),0),ai-actor(position(155,240),0),
               ally-actor(position(145,255),0),opponent-actor(position(155,265),0)],
@@ -67,6 +74,7 @@ test(ally_can_deliver_before_enemy_attack, [setup(team_state(State)),cleanup(ini
     Before = State.put(_{actors:Actors, treasure:carried(ally)}),
     resolve_round(Before, [ally-move(position(50,196)),ai-attack], After, [won(player)]),
     assertion(After.status == won(player)),
+    assertion(After.attack_ready_ticks == []),
     assertion(\+ resolve_round(After, [], _, _)).
 
 test(last_merchant_item_is_committed_once, [cleanup(initialize_world)]) :-

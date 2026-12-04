@@ -85,10 +85,10 @@ set_positions(Player, AI) :-
 
 set_balances(Balances) :-
     once(retract(relic_rush_world:live_world(world(Actors,Contents,Tick,Status,
-                                                 meta(Marker,Gear,with_trade(Opening,Trade)))))),
+                                                 meta(Marker,Gear,with_trade(Opening,Trade),ReadyTicks))))),
     Funded = Trade.put(balances,Balances),
     assertz(relic_rush_world:live_world(world(Actors,Contents,Tick,Status,
-                                            meta(Marker,Gear,with_trade(Opening,Funded))))).
+                                            meta(Marker,Gear,with_trade(Opening,Funded),ReadyTicks)))).
 
 test(last_merchant_item_is_atomic,
      [setup(initialize_world(dungeon(seed(42)))), cleanup(initialize_world)]) :-
@@ -168,8 +168,8 @@ test(purchase_at_refresh_keeps_public_relic_public,
      [setup(initialize_world(dungeon(nw))), cleanup(initialize_world)]) :-
     npc(thief,_,Den), set_positions(Den,position(550,250)),
     set_balances([player-3,ai-1]),
-    once(retract(relic_rush_world:live_world(world(Actors,Contents,0,running,meta(hidden,Gear,Opening))))),
-    assertz(relic_rush_world:live_world(world(Actors,Contents,29,running,meta(public,Gear,Opening)))),
+    once(retract(relic_rush_world:live_world(world(Actors,Contents,0,running,meta(hidden,Gear,Opening,ReadyTicks))))),
+    assertz(relic_rush_world:live_world(world(Actors,Contents,29,running,meta(public,Gear,Opening,ReadyTicks)))),
     apply_round(buy(intel),wait,Events),
     assertion(Events == [intel_bought(player),refreshed]),
     world_snapshot(After),

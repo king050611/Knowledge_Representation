@@ -57,7 +57,7 @@ room_type(Room, Type) :-
     room_contents_type(Contents, Room, Type).
 
 relic_state(State) :-
-    live_world(world(_, Contents, _, _, meta(Marker,_,_))),
+    live_world(world(_, Contents, _, _, meta(Marker,_,_,_))),
     ( Marker = carried(_) -> State = Marker ; ground_relic(Contents, State) ).
 
 current_tick(Tick) :-
@@ -70,14 +70,15 @@ world_snapshot(Snapshot) :-
     live_world(World),
     once(match_snapshot(World, Snapshot)).
 
-match_snapshot(world(Actors, Contents, Tick, Status, meta(Marker,Equipment,Opening)), Snapshot) :-
+match_snapshot(world(Actors, Contents, Tick, Status, meta(Marker,Equipment,Opening,combat(ReadyTicks,ImmuneUntil))), Snapshot) :-
     ( Marker = carried(_) -> Treasure = Marker
     ; ground_relic(Contents, ground(X, Y)), Treasure = ground(position(X, Y), Marker)
     ),
     findall(Room-Type, room_contents_type(Contents, Room, Type), Types),
     room_fixtures(Contents, Fixtures),
     Base = state{actors:Actors, tick:Tick, status:Status, treasure:Treasure,
-                 types:Types, equipment:Equipment, fixtures:Fixtures},
+                 types:Types, equipment:Equipment, fixtures:Fixtures,
+                 attack_ready_ticks:ReadyTicks, stun_immune_until:ImmuneUntil},
     opening_fields(Opening, Base, Snapshot).
 
 initialize_world :-
@@ -97,13 +98,13 @@ initialize_world(Opening, match(Mode, Partner, Lineup)) :-
                transaction((select_map(Profile), opening(Spawn), configure_roster(Roster)))).
 
 configure_roster(Roster) :-
-    live_world(world(_, Contents, 0, running, meta(Marker,_,Opening))),
+    live_world(world(_, Contents, 0, running, meta(Marker,_,Opening,_))),
     maplist(spawn_actor(Roster), Roster, Actors),
     roster_ids(Roster, Ids), empty_equipment(Ids, Equipment),
     ( Opening = with_trade(Random,_) ->
         initial_trade(Ids, Trade), Prepared = with_trade(Random,Trade)
     ; Prepared = Opening ),
-    store_world(world(Actors, Contents, 0, running, meta(Marker,Equipment,with_roster(Roster,Prepared)))).
+    store_world(world(Actors, Contents, 0, running, meta(Marker,Equipment,with_roster(Roster,Prepared),combat([],[])))).
 
 spawn_actor(Roster, Actor-role(Side,_,_), Actor-actor(position(X,Y),0)) :-
     once(base(Side, _, position(X,Center))),
@@ -126,7 +127,7 @@ opening(Spawn) :- once(fixed_spawn(Spawn, Position)), reset_world(fixed, Positio
 
 randomize_world :-
     findall(position(X, Y), relic_spawn(_, _, X, Y), Candidates),
-    ( live_world(world(_,_,_,_,meta(_,_,Opening))), opening_spawn(Opening, Previous),
+    ( live_world(world(_,_,_,_,meta(_,_,Opening,_))), opening_spawn(Opening, Previous),
       selectchk(Previous,Candidates,Alternatives) ->
         Pool = Alternatives
     ; Pool = Candidates ),
@@ -153,7 +154,7 @@ reset_world(Mode, Spawn, Opening0) :-
     findall(Actor-actor(Position, 0), base(Actor, _, Position), Actors),
     empty_equipment(Equipment),
     next_opening(Prepared, Opening),
-    store_world(world(Actors, Contents, 0, running, meta(hidden, Equipment, Opening))).
+    store_world(world(Actors, Contents, 0, running, meta(hidden, Equipment, Opening, combat([],[])))).
 
 opening_services(Opening, with_trade(Opening, Trade)) :-
     map_profile(dungeon), !,
@@ -194,13 +195,14 @@ shuffle_room_contents(Moves) :-
     with_mutex(relic_rush_world, transaction(shuffle_live_rooms(Moves))).
 
 shuffle_live_rooms(Moves) :-
-    live_world(world(Actors, Before, Tick, running, meta(Marker,Equipment,Opening))),
-    with_opening_random(Opening, shuffle_current(Actors, Before, Tick, Marker, Equipment, Opening, Moves)).
+    live_world(world(Actors, Before, Tick, running, meta(Marker,Equipment,Opening,Combat))),
+    with_opening_random(Opening, shuffle_current(Actors, Before, Tick, Marker, Equipment, Opening,
+                                                 Combat, Moves)).
 
-shuffle_current(Actors, Before, Tick, Marker, Equipment, Opening, Moves) :-
+shuffle_current(Actors, Before, Tick, Marker, Equipment, Opening, Combat, Moves) :-
     shuffle_rooms(Actors, Opening, Before, After, Moves),
     next_opening(Opening, Updated),
-    store_world(world(Actors, After, Tick, running, meta(Marker,Equipment,Updated))).
+    store_world(world(Actors, After, Tick, running, meta(Marker,Equipment,Updated,Combat))).
 
 shuffle_rooms(Actors, Opening, Before, After, Moves) :-
     eligible_rooms(Actors, Opening, EligibleRooms),
@@ -229,7 +231,7 @@ apply_round(Actions, Events) :-
     with_mutex(relic_rush_world, transaction(apply_live_round(Actions, Events))).
 
 apply_live_round(Actions, Events) :-
-    live_world(World), World = world(_, BeforeContents, _, running, meta(_,_,Opening)),
+    live_world(World), World = world(_, BeforeContents, _, running, meta(_,_,Opening,_)),
     with_opening_random(Opening, apply_current_round(World, BeforeContents, Opening,
                         Actions, Events)).
 
@@ -250,8 +252,9 @@ apply_current_round(World, BeforeContents, Opening, Actions, Events) :-
     apply_room_event(CurrentOpening, After, Refreshed, FinalContents, RefreshEvents, Events),
     treasure_marker(After.treasure, Marker),
     next_opening(CurrentOpening, Updated),
+    Combat = combat(After.attack_ready_ticks,After.stun_immune_until),
     store_world(world(After.actors, FinalContents, After.tick, After.status,
-                      meta(Marker,After.equipment,Updated))).
+                      meta(Marker,After.equipment,Updated,Combat))).
 
 update_opening_trade(with_roster(Roster,Inner), After, with_roster(Roster,Next)) :- !,
     update_opening_trade(Inner, After, Next).

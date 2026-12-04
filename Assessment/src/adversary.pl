@@ -134,6 +134,7 @@ immediate_action(View, take) :-
     within_sight(View.position, Target, Radius), !.
 immediate_action(View, attack) :-
     chasing(View),
+    \+ ( get_dict(attack_cooldown, View, Cooldown), Cooldown > 0 ),
     attack_reach(View.gear, Radius),
     ( get_dict(attack, View, Status), Status \== none -> Status == ready
     ; attack_path(View.position, View.enemy, Radius, ready) ), !.
@@ -149,6 +150,7 @@ immediate_action(View, use(stun)) :-
     min(ExitGap,ChaseGap) =< Speed*Duration, !.
 immediate_action(View, use(reach)) :-
     chasing(View),
+    \+ ( get_dict(attack_cooldown, View, Cooldown), Cooldown > 1 ),
     View.gear = gear(Bag,0), memberchk(reach, Bag),
     View.enemy_stun =< 1,
     game_parameter(boosted_attack_radius, Radius),

@@ -6,7 +6,7 @@ game_parameter(room_count, 8).
 game_parameter(room_width, 100).
 game_parameter(room_height, 100).
 game_parameter(move_speed, 10).
-game_parameter(carry_speed, 8).
+game_parameter(carry_speed, 7).
 game_parameter(vision_radius, 7).
 game_parameter(max_ticks, 300).
 game_parameter(passage_width, 20).
@@ -14,6 +14,8 @@ game_parameter(refresh_interval, 30).
 game_parameter(collision_radius, 1).
 game_parameter(pickup_radius, 10).
 game_parameter(stun_ticks, 5).
+game_parameter(stun_immunity_ticks, 5).
+game_parameter(attack_cooldown_ticks, 5).
 game_parameter(trap_stun_ticks, 6).
 game_parameter(stun_potion_ticks, 12).
 game_parameter(reach_potion_ticks, 3).

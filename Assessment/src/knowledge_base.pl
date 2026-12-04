@@ -2,7 +2,7 @@
 
 :- use_module(config, [game_parameter/2]).
 :- use_module(world_map, [room_at/3, within_sight/3, npc/3, distance/3]).
-:- use_module(round_rules, [attack_status/5]).
+:- use_module(round_rules, [attack_status/5, attack_cooldown/3, stun_immunity/3]).
 :- use_module(roster, [actor_side/3, rivals/3]).
 :- use_module(npc_trade, [trade_view/3]).
 
@@ -31,6 +31,8 @@ observe(Actor, State, Previous, Memory, View) :-
     foldl(remember_portal, Fixtures, OldPortals, Portals),
     Memory = memory(Types,Portals,Stale),
     trade_view(Actor, State, Trade),
+    attack_cooldown(Actor, State, Cooldown),
+    stun_immunity(Actor, State, Immunity),
     ( Rival \== none, State.treasure == carried(Rival), visible_from(Room, Position, Enemy, Radius) ->
         attack_status(Actor, State, _, _, Attack)
     ; Attack = none ),
@@ -38,11 +40,11 @@ observe(Actor, State, Previous, Memory, View) :-
             ( npc(Service,ServiceRoom,At),
               ( memberchk(ServiceRoom-_,Types) ; memberchk(ServiceRoom,Stale) ) ), Services),
     View = view{actor:Actor, side:Side, carrier_side:CarrierSide, enemy_side:EnemySide,
-                allies:Allies, enemies:Enemies, position:Position, stun:Stun, room:Room, enemy:Enemy,
+                allies:Allies, enemies:Enemies, position:Position, stun:Stun, stun_immunity:Immunity, room:Room, enemy:Enemy,
                 enemy_stun:EnemyStun, treasure:Treasure, types:Types, fixtures:Fixtures,
                 portals:Portals, stale:Stale, interactions:Interactions,
                 gear:Gear, tick:State.tick, status:State.status, trade:Trade, services:Services,
-                attack:Attack}.
+                attack:Attack, attack_cooldown:Cooldown}.
 
 observed_identity(Id-fixture(_,Kind,At), fixture(Id,Kind,At)).
 

@@ -1,4 +1,5 @@
-:- module(relic_rush_round, [resolve_round/5, resolve_round/4, relic_pickup_status/6, attack_status/5]).
+:- module(relic_rush_round, [resolve_round/5, resolve_round/4, relic_pickup_status/6,
+                               attack_status/5, attack_cooldown/3, stun_immunity/3]).
 
 :- use_module(config, [game_parameter/2]).
 :- use_module(roster, [actor_side/3, rivals/3, turn_order/3]).
@@ -19,18 +20,21 @@ resolve_round(Before, Actions, After, Events) :-
     maplist(proposal(Before, Actions), Before.actors, Proposals),
     travel_in_order(Order, Proposals, Travel),
     ( delivered(Before, Travel, Winner) ->
-        Treasure = Before.treasure, Hit = none, FinalTravel = Travel,
+        Treasure = Before.treasure, Hit = none, Attackers = [], FinalTravel = Travel,
         Interaction = [won(Winner)], Status = won(Winner),
         Effects = effects{equipment:Before.equipment, consumed:[], opened:[], stuns:[]},
         FacilityEvents = []
     ; facility_turn(Before, Actions, Effects, FacilityEvents),
-      resolve_interaction(Before, Order, Actions, Treasure, Hit, Interaction),
+      resolve_interaction(Before, Order, Actions, Treasure, Hit, Attackers, Interaction),
       cancel_hit_move(Hit, Travel, Proposals, Order, FinalTravel),
       game_parameter(max_ticks, Max),
       ( Tick >= Max -> Status = draw ; Status = running )
     ),
-    maplist(actor_after(Hit,Effects.stuns,FinalTravel), Before.actors, Actors),
+    maplist(actor_after(Before,Hit,Effects.stuns,FinalTravel), Before.actors, Actors),
+    update_attack_cooldowns(Before, Attackers, Tick, ReadyTicks),
+    update_stun_immunity(Before, Actors, Tick, ImmuneUntil),
     Base = state{actors:Actors, tick:Tick, status:Status, treasure:Treasure,
+                 attack_ready_ticks:ReadyTicks, stun_immune_until:ImmuneUntil,
                  equipment:Effects.equipment, consumed:Effects.consumed, opened:Effects.opened},
     ( get_dict(roster, Before, Roster) -> After = Base.put(roster,Roster) ; After = Base ),
     maplist(travel_event(Travel, FinalTravel), Proposals, MoveEvents),
@@ -46,9 +50,10 @@ proposal(State, Actions, Actor-actor(From,Stun), Actor-travel(From,To,Event)) :-
     ( memberchk(Actor-Command, Actions) -> true ; Command = wait ),
     propose_move(Actor, Command, Stun, From, State, To, Event).
 
-actor_after(Hit, Effects, Travel, Actor-actor(_,Stun), Actor-actor(At,Remaining)) :-
+actor_after(Before, Hit, Effects, Travel, Actor-actor(_,Stun), Actor-actor(At,Remaining)) :-
     memberchk(Actor-travel(_,At,_), Travel),
-    next_stun(Actor, Hit, Effects, Stun, Remaining).
+    ( stun_immunity(Actor, Before, Immune), Immune > 0 -> Remaining = 0
+    ; next_stun(Actor, Hit, Effects, Stun, Remaining) ).
 
 travel_event(Travel, Final, Actor-travel(From,Proposed,Event), Outcome) :-
     memberchk(Actor-travel(_,BeforeHit,_), Travel),
@@ -182,15 +187,16 @@ entered_base(Side, position(X, Y), position(NX, NY)) :-
     \+ in_base(Side, X, Y),
     once(in_base(Side, NX, NY)).
 
-resolve_interaction(State, Order, Actions, Treasure, Hit, Events) :-
+resolve_interaction(State, Order, Actions, Treasure, Hit, Attackers, Events) :-
     findall(Attempt, (member(Actor-Action, Actions),
                      attack_result(Actor, Action, State, Result), member(Attempt, Result)), Attacks),
     findall(Attempt, (member(Actor-Action, Actions),
                      pickup_result(Actor, Action, State.actors, State.treasure, Result),
                      member(Attempt,Result)), Takes),
+    findall(Attacker, member(hit(Attacker, _, _), Attacks), Attackers),
     append(Attacks, Takes, Attempts),
     include(is_rejection, Attempts, Rejections),
-    ( memberchk(hit(Target, Position), Attacks) ->
+    ( memberchk(hit(_, Target, Position), Attacks) ->
         Hit = Target, safe_relic_drop(Position, State.fixtures, Drop),
         Treasure = ground(Drop, public), Outcome = [dropped(Hit)]
     ; member(Picker, Order), memberchk(take(Picker), Takes) ->
@@ -202,13 +208,14 @@ resolve_interaction(State, Order, Actions, Treasure, Hit, Events) :-
 attack_result(Actor, attack, State, Result) :-
     !,
     attack_status(Actor, State, Target, To, Status),
-    ( Status == ready -> Result = [hit(Target, To)] ; Result = [rejected(Actor,Status)] ).
+    ( Status == ready -> Result = [hit(Actor, Target, To)] ; Result = [rejected(Actor,Status)] ).
 attack_result(_, _, _, []).
 
 attack_status(Actor, State, Target, To, Status) :-
     Actors = State.actors,
     memberchk(Actor-actor(From, Stun), Actors),
     ( Stun > 0 -> Status = stunned
+    ; attack_cooldown(Actor, State, Remaining), Remaining > 0 -> Status = attack_cooldown
     ; State.treasure = carried(Target), Target \== Actor ->
         ( rivals(State, Actor, Target) ->
             memberchk(Target-actor(To, _), Actors), memberchk(Actor-Gear, State.equipment),
@@ -216,6 +223,35 @@ attack_status(Actor, State, Target, To, Status) :-
         ; Status = friendly_target )
     ; Status = no_target
     ).
+
+attack_cooldown(Actor, State, Remaining) :-
+    remaining_timer(attack_ready_ticks, Actor, State, Remaining).
+
+stun_immunity(Actor, State, Remaining) :-
+    remaining_timer(stun_immune_until, Actor, State, Remaining).
+
+remaining_timer(Key, Actor, State, Remaining) :-
+    ( get_dict(Key, State, Timers), memberchk(Actor-Deadline, Timers) ->
+        Remaining is max(0, Deadline-State.tick)
+    ; Remaining = 0 ).
+
+update_attack_cooldowns(Before, Attackers, Tick, ReadyTicks) :-
+    ( get_dict(attack_ready_ticks, Before, Previous) -> true ; Previous = [] ),
+    game_parameter(attack_cooldown_ticks, Duration),
+    findall(Actor-ReadyAt,
+            ( member(Actor-_, Before.actors),
+              ( memberchk(Actor, Attackers) -> ReadyAt is Tick+Duration
+              ; memberchk(Actor-ReadyAt, Previous), ReadyAt > Tick )
+            ), ReadyTicks).
+
+update_stun_immunity(Before, Actors, Tick, ImmuneUntil) :-
+    ( get_dict(stun_immune_until, Before, Previous) -> true ; Previous = [] ),
+    game_parameter(stun_immunity_ticks, Duration),
+    findall(Actor-Until,
+            ( member(Actor-actor(_,0), Actors),
+              ( memberchk(Actor-actor(_,Stun), Before.actors), Stun > 0 -> Until is Tick+Duration
+              ; memberchk(Actor-Until, Previous), Until > Tick )
+            ), ImmuneUntil).
 
 pickup_result(Actor, take, Actors, Treasure, Result) :-
     !,

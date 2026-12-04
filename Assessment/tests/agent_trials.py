@@ -92,7 +92,8 @@ class Player:
         ranges = state["ranges"]
         bag = state["inventory"]
         ready = state.get("pickup", {}).get("status") == "ready"
-        can_attack = chasing and enemy_range <= ranges["attack"] and state.get("attack", "none") in {"none", "ready"}
+        can_attack = (chasing and not state["attack_cooldown"] and enemy_range <= ranges["attack"]
+                      and state.get("attack", "none") in {"none", "ready"})
         if self.strategy == "random":
             candidates = ["wait"]
             candidates += [self.advance(state, room, self.centers[room]) for room in self.edges[state["room"]]]

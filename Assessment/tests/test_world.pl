@@ -10,7 +10,7 @@
 
 test(w01_room_count_and_size) :-
     forall(member(Key-Value, [room_count-8, room_width-100, room_height-100,
-                             move_speed-10, carry_speed-8, vision_radius-7,
+                             move_speed-10, carry_speed-7, vision_radius-7,
                              max_ticks-300, passage_width-20]),
            assertion(game_parameter(Key, Value))),
     findall(Bounds, room(_, Bounds), Rooms),

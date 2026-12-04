@@ -269,22 +269,76 @@ test(ai_uses_a_stun_potion_when_the_carrier_is_across_the_map) :-
     play_turn(wait,Session,Next,[used(ai,stun)]),
     assertion(Next.ai_trace.action == use(stun)), assertion(Next.view.stun == 12).
 
-test(the_holder_moves_eight_units_and_the_other_actor_moves_ten) :-
+test(the_holder_moves_seven_units_and_the_other_actor_moves_ten) :-
     fixture(0,position(120,250),position(180,250),carried(player),State),
     Player = move(position(130,250)), Ai = move(position(170,250)),
     resolve_round(State,Player,Ai,PlayerCarried,[]),
     PlayerCarried.actors = [player-actor(position(PX,250),0),ai-actor(position(AX,250),0)],
-    assertion(PX =:= 128), assertion(AX =:= 170),
+    assertion(PX =:= 127), assertion(AX =:= 170),
     resolve_round(State.put(treasure,carried(ai)),Player,Ai,AiCarried,[]),
     AiCarried.actors = [player-actor(position(BX,250),0),ai-actor(position(CX,250),0)],
-    assertion(BX =:= 130), assertion(CX =:= 172).
+    assertion(BX =:= 130), assertion(CX =:= 173).
+
+test(attack_cooldown_survives_refresh_and_cannot_be_removed_by_reach_potion) :-
+    initialize_world(s02),
+    Actors = [player-actor(position(147,250),0),ai-actor(position(150,250),0)],
+    Gear = [player-gear([reach],0),ai-gear([],0)],
+    arrange_in_world(Actors, 0, carried(ai), Gear),
+    apply_round(attack,wait,[dropped(ai)]),
+    world_snapshot(Hit),
+    observe(player,Hit,[],_,Player), observe(ai,Hit,[],_,Ai),
+    assertion(Player.attack_cooldown == 5), assertion(Ai.attack_cooldown == 0),
+    shuffle_room_contents(_),
+    apply_round(use(reach),wait,[used(player,reach)]),
+    world_snapshot(Boosted),
+    observe(player,Boosted,[],_,BoostedView),
+    assertion(BoostedView.attack_cooldown == 4),
+    arrange_in_world(Actors, 2, carried(ai)),
+    apply_round(attack,wait,[rejected(player,attack_cooldown)]),
+    forall(between(1,3,_), apply_round(wait,wait,[])),
+    world_snapshot(Ready), assertion(Ready.attack_ready_ticks == []),
+    apply_round(attack,wait,[dropped(ai)]),
+    initialize_world(s02),
+    world_snapshot(Restarted), assertion(Restarted.attack_ready_ticks == []).
+
+test(stun_immunity_lasts_five_turns_and_still_allows_a_relic_drop) :-
+    initialize_world(s02),
+    Actors = [player-actor(position(150,250),1),ai-actor(position(146,250),0)],
+    Gear = [player-gear([],0),ai-gear([stun,stun],0)],
+    arrange_in_world(Actors, 0, hidden, Gear),
+    apply_round(wait,wait,[]),
+    world_snapshot(Recovered), observe(player,Recovered,[],_,View),
+    assertion(View.stun == 0), assertion(View.stun_immunity == 5),
+    apply_round(wait,use(stun),[used(ai,stun)]),
+    world_snapshot(Resisted), observe(player,Resisted,[],_,Protected),
+    assertion(Protected.stun == 0), assertion(Protected.stun_immunity == 4),
+    shuffle_room_contents(_),
+    apply_round(take,wait,[picked(player)]),
+    forall(between(1,2,_), apply_round(wait,wait,[])),
+    world_snapshot(Last), observe(player,Last,[],_,LastView),
+    assertion(LastView.stun_immunity == 1),
+    apply_round(wait,attack,[dropped(player)]),
+    world_snapshot(Expired), observe(player,Expired,[],_,ExpiredView),
+    assertion(ExpiredView.stun == 0), assertion(ExpiredView.stun_immunity == 0),
+    apply_round(wait,use(stun),[used(ai,stun)]),
+    world_snapshot(Stunned), observe(player,Stunned,[],_,StunnedView),
+    assertion(StunnedView.stun == 12), assertion(StunnedView.stun_immunity == 0).
+
+test(stun_immunity_stops_a_trap_from_restunning_the_actor) :-
+    fixture(2,position(50,50),position(250,150),ground(position(150,250),hidden),State),
+    Trap = fixture(item(trap),item(trap),position(52,50)),
+    Before = State.put(_{fixtures:[Trap],stun_immune_until:[player-6]}),
+    resolve_round(Before,take_item,wait,After,[trapped(player)]),
+    assertion(memberchk(player-actor(position(50,50),0),After.actors)),
+    assertion(After.consumed == [item(trap)]),
+    assertion(After.stun_immune_until == [player-6]).
 
 arrange_in_world(Actors, Tick, Marker) :-
     world_snapshot(State), arrange_in_world(Actors, Tick, Marker, State.equipment).
 
 arrange_in_world(Actors, Tick, Marker, Equipment) :-
-    once(retract(relic_rush_world:live_world(world(_,Contents,_,running,meta(_,_,Opening))))),
-    assertz(relic_rush_world:live_world(world(Actors,Contents,Tick,running,meta(Marker,Equipment,Opening)))).
+    once(retract(relic_rush_world:live_world(world(_,Contents,_,running,meta(_,_,Opening,ReadyTicks))))),
+    assertz(relic_rush_world:live_world(world(Actors,Contents,Tick,running,meta(Marker,Equipment,Opening,ReadyTicks)))).
 
 fixture(Tick, Player, Ai, Treasure, State) :-
     empty_equipment(Equipment),
