@@ -3,7 +3,6 @@
 import argparse
 import importlib.util
 import json
-from math import hypot
 import os
 from pathlib import Path
 from queue import Empty, Queue
@@ -56,34 +55,19 @@ TEXT = "#eef5fc"
 MUTED = "#a5b6c9"
 PLAYER = "#64ead4"
 RIVAL = "#ff8c86"
-ALLY = "#8bd7bd"
+BOSS = "#c6a1ff"
 RELIC = "#ffcf6e"
-POTION = "#9bc7ff"
 PICKUP_RANGE = "#86dcff"
 FONT = "Microsoft YaHei UI" if os.name == "nt" else "TkDefaultFont"
 MOVEMENT_KEYS = {"w": "n", "up": "n", "s": "s", "down": "s",
                  "a": "w", "left": "w", "d": "e", "right": "e"}
-POTIONS = {"stun": "眩晕", "reach": "射程", "unknown": "未知"}
+POTIONS = {"stun": "眩晕", "reach": "射程", "fortune": "收益"}
 ACTION_KEYS = {"f": "attack", "space": "wait"}
-ACTION_NAMES = {"take": "拾取宝物", "attack": "攻击", "take_item": "拾取药剂",
-                "wait": "等待", "use": "使用药剂", "open_chest": "开启宝箱",
-                "teleport": "使用传送门", "buy": "购买", "take_coin": "拾取金币", "private": "私人行动"}
-POTION_KEYS = {"1": "stun", "2": "reach"}
+POTION_KEYS = {"1": "stun", "2": "reach", "3": "fortune"}
 MAP_LABELS = {"dungeon": "地下城 · 18 房", "classic": "经典图 · 8 房"}
-MATCH_LABELS = {"classic": "Classic · 1 对 1", "challenge": "Challenge · 1 对 2", "team": "Team · 2 对 2"}
-STRATEGIES = {"seeker": ("Seeker", "信息增益 · 探索、搜集金币和情报"),
-              "hunter": ("Hunter", "预计到达时间 · 预测撤离路线并拦截"),
-              "runner": ("Runner", "风险加权 Dijkstra · 优先走安全路线交付")}
-TASK_LABELS = {"search": "探索", "intercept": "拦截", "pursue": "追击", "deliver": "交付",
-               "collect": "夺宝", "supply": "补给", "support": "支援", "portal": "传送",
-               "stunned": "眩晕", "interact": "交互", "wait": "等待", "takeover": "接替探索",
-               "team_move": "协作移动", "team_explore": "侦察", "team_take": "按计划夺宝",
-               "team_wait": "等待队友"}
-
-
 class Engine:
     def __init__(self, swipl):
-        command = [swipl, "-q", "-f", "none", "-s", str(ROOT / "src" / "ui_bridge.pl"),
+        command = [swipl, "-q", "-f", "none", "-s", str(ROOT / "src" / "wealth_game.pl"),
                    "-g", "serve", "-t", "halt"]
         if importlib.util.find_spec("pyperplan") is not None:
             interpreter = Path(sys.executable)
@@ -130,13 +114,7 @@ class Board(tk.Canvas):
         self.map_origin = (0, 0)
         self.scale = 1
         self.bind("<Configure>", lambda _: self.redraw())
-        self.bind("<Button-1>", lambda event: on_click(self.click_target(event.x, event.y)))
-
-    def click_target(self, x, y):
-        for item in self.find_overlapping(x-3, y-3, x+3, y+3):
-            if "floor_treasure" in self.gettags(item):
-                return self.state["treasure"]["position"]
-        return self.to_world(x, y)
+        self.bind("<Button-1>", lambda event: on_click(self.to_world(event.x, event.y)))
 
     def to_world(self, x, y):
         left, top = self.origin
@@ -164,101 +142,49 @@ class Board(tk.Canvas):
         map_height = max(room["bounds"][3] for room in self.board["rooms"])-self.map_origin[1]
         self.scale = min(max(10, width-34)/map_width, max(10, height-34)/map_height)
         self.origin = ((width-map_width*self.scale)/2, (height-map_height*self.scale)/2)
-        ai_room = self.state.get("ai", {}).get("room")
         for room in self.board["rooms"]:
             l, t, r, b = room["bounds"]
             x0, y0 = self.point(l, t)
             x1, y1 = self.point(r, b)
             own = room["base"] == "player"
             enemy = room["base"] == "ai"
-            room_type = self.state["types"].get(room["id"])
-            stale = room["id"] in self.state.get("stale", ())
-            fill = "#193c40" if own else "#472f39" if enemy else {
-                "item": "#2c3544", "normal": "#282e36"}.get(room_type, "#151a21")
             observed_by_player = room["id"] == self.state["room"]
-            observed_by_ai = room["id"] == ai_room
-            outline = PLAYER if observed_by_player else RIVAL if observed_by_ai else WALL
+            fill = "#193c40" if own else "#472f39" if enemy else "#2c3544" if observed_by_player else "#232f40"
+            outline = PLAYER if observed_by_player else WALL
             self.create_rectangle(x0, y0, x1, y1, fill=fill, outline=outline, width=2)
-            if room_type or own or enemy:
+            if observed_by_player or own or enemy:
                 for row in range(1, 5):
                     seam = y0 + row*(y1-y0)/5
                     self.create_line(x0+2, seam, x1-2, seam, fill="#20252d")
                     offset = (.27 if row % 2 else .62)*(x1-x0)
                     self.create_line(x0+offset, seam, x0+offset, seam+(y1-y0)/5-2, fill="#20252d")
-            elif stale:
-                self.create_rectangle(x0+5, y0+5, x1-5, y1-5, outline=MUTED, dash=(3,5))
-            label = "你的基地" if own else "AI 基地" if enemy else room["id"].replace("room", "房间 ")
+            label = "你的撤离点" if own else "AI 撤离点" if enemy else room["id"].replace("room", "房间 ")
             self.create_text((x0+x1)/2, y0+18, text=label, fill=TEXT if own or enemy else MUTED,
                              font=(FONT, 10, "bold"))
-            type_name = {"item": "道具房", "trap": "陷阱房", "normal": "普通房"}.get(
-                room_type)
-            if type_name and not own and not enemy:
-                self.create_text((x0+x1)/2, y0+38, text=type_name, fill=MUTED, font=(FONT, 9))
-            elif stale and not own and not enemy:
-                self.create_text((x0+x1)/2, y0+38, text="情报过期", fill=MUTED, font=(FONT, 9))
         for door in self.board["doors"]:
             d, lo, hi = door["fixed"], door["low"], door["high"]
             begin, end = ((d, lo), (d, hi)) if door["axis"] == "x" else ((lo, d), (hi, d))
             self.create_line(*self.point(*begin), *self.point(*end), fill="#80aeb6", width=4)
-        trace = self.state.get("ai", {}).get("trace")
-        if trace and trace["from"] != trace["to"]:
-            self.create_line(*self.point(*trace["from"]), *self.point(*trace["to"]),
-                             fill=RIVAL, dash=(4, 3), width=2, arrow=tk.LAST, tags=("ai_step",))
-        player_ranges = self.state["ranges"]
-        ai_ranges = self.state.get("ai", {}).get("ranges")
-        enemy = self.state.get("enemy")
-        if self.state["status"] == "running":
-            self.range_rings(self.state["position"], player_ranges, PLAYER, "player")
-            if ai_ranges and enemy is not None:
-                self.range_rings(enemy, ai_ranges, RIVAL, "ai")
-        for fixture in self.state.get("fixtures", ()):
+        ranges = self.state["ranges"]
+        if self.state["status"] == "running" and not self.state["exited"]:
+            self.range_rings(self.state["position"], ranges, PLAYER, "player")
+        for fixture in self.state["fixtures"]:
             self.fixture(fixture)
-        trade = self.state.get("trade", {})
-        for npc in trade.get("npcs", ()):
-            x, y = self.point(*npc["position"])
-            label = "商人" if npc["kind"] == "merchant" else "窃贼"
-            self.create_oval(x-8,y-8,x+8,y+8,fill="#2d584e",outline="#91daa9",width=2)
-            self.create_text(x,y-16,text=label,fill=TEXT,font=(FONT,9,"bold"))
-        intel = trade.get("intel")
-        if intel and self.state["treasure"]["kind"] == "unknown":
-            x, y = self.point(*intel["position"])
-            self.create_oval(x-10,y-10,x+10,y+10,outline=RELIC,dash=(2,3),width=2)
-            self.create_text(x,y-18,text="私有情报",fill=RELIC,font=(FONT,9))
-        treasure = self.state["treasure"]
-        carrier = treasure.get("owner")
-        if "characters" in self.state:
-            for role in self.state["characters"]:
-                if role["id"] != "player" and role["position"] is not None:
-                    label = STRATEGIES[role["strategy"]][0]
-                    color = ALLY if role["side"] == "player" else RIVAL
-                    self.token(role["position"], color, label, carrier == role["id"],
-                               role["stun"], role["id"] + "_token", None)
-        elif enemy is not None:
-            self.token(enemy, RIVAL, "AI", carrier == "ai", self.state.get("enemy_stun", 0),
-                       "ai_token", ai_ranges)
-        self.token(self.state["position"], PLAYER, "你", carrier == "player", self.state["stun"],
-                   "player_token", player_ranges)
-        if treasure["kind"] == "ground":
-            self.ground_treasure(treasure["position"])
+        for npc in self.state["npcs"]:
+            name = "商人" if npc["kind"] == "merchant" else "窃贼"
+            self.token(npc["position"], "#91daa9", name, 0, npc["kind"], None)
+        if (enemy := self.state["enemy"]) is not None:
+            self.token(enemy, RIVAL, "AI", self.state["enemy_stun"], "ai_token", None)
+        if (boss := self.state["boss"]) is not None:
+            x, y = self.point(*boss["position"])
+            radius = boss["radius"]*self.scale
+            self.create_oval(x-radius, y-radius, x+radius, y+radius,
+                             outline=BOSS, dash=(3, 3), tags=("boss_range",))
+            self.token(boss["position"], BOSS, "莫诺陶洛斯", 0, "boss_token", None)
+        if not self.state["exited"]:
+            self.token(self.state["position"], PLAYER, "你", self.state["stun"], "player_token", ranges)
         if self.state["status"] != "running":
             self.result(width/2, height/2)
-
-    def diamond(self, x, y, size, tag=""):
-        self.create_polygon(x, y-size, x+size, y, x, y+size, x-size, y,
-                            fill=RELIC, outline=BACKGROUND, width=2, tags=(tag,) if tag else ())
-
-    def ground_treasure(self, position):
-        x, y = self.point(*position)
-        actors = [self.state["position"], self.state.get("enemy")]
-        overlaps = any(actor is not None and hypot(x-self.point(*actor)[0], y-self.point(*actor)[1]) < 17
-                       for actor in actors)
-        if overlaps:
-            self.create_oval(x-3, y-3, x+3, y+3, fill=RELIC, outline=BACKGROUND, tags=("floor_treasure",))
-            self.create_line(x+3, y-3, x+20, y-20, fill=RELIC, width=2, tags=("floor_treasure",))
-            self.diamond(x+24, y-24, 8, "floor_treasure")
-        else:
-            self.create_oval(x-14, y-14, x+14, y+14, outline="#816738", width=2)
-            self.diamond(x, y, 9, "floor_treasure")
 
     def fixture(self, fixture):
         x, y = self.point(*fixture["position"])
@@ -269,16 +195,6 @@ class Board(tk.Canvas):
                             outline="#e6ae66" if closed else "#8b745b", width=2)
             if closed:
                 self.create_rectangle(x-2, y-4, x+2, y+1, fill=RELIC, outline="")
-        elif fixture["kind"] == "portal":
-            color = "#ad92ff" if fixture["state"] == "active" else "#6e677e"
-            self.create_oval(x-9, y-12, x+9, y+12, outline=color, width=3)
-            self.create_oval(x-4, y-7, x+4, y+7, outline=color, width=1)
-        elif fixture["kind"] == "potion":
-            self.create_rectangle(x-6, y-7, x+6, y+7, fill="#365070", outline=POTION,
-                                  width=2, tags=("potion",))
-            potion = fixture.get("potion", "unknown")
-            label = "?" if potion == "unknown" else POTIONS.get(potion, "?")[0]
-            self.create_text(x, y, text=label, fill=TEXT, font=(FONT, 8, "bold"), tags=("potion",))
         elif fixture["kind"] == "coin":
             self.create_oval(x-6,y-6,x+6,y+6,fill=RELIC,outline="#a97838",width=2)
 
@@ -292,20 +208,18 @@ class Board(tk.Canvas):
         self.create_oval(x-attack, y-attack, x+attack, y+attack, outline=color, dash=(4, 3), width=2,
                          tags=(f"{tag}_attack_range",))
 
-    def token(self, xy, color, label, carried, stun, tag, ranges):
+    def token(self, xy, color, label, stun, tag, ranges):
         x, y = self.point(*xy)
         size = min(5, max(1, ranges["pickup"]*self.scale-1.5)) if ranges else 4
         label_x = x+max(8, ranges["attack"]*self.scale if ranges else 0)+4
         self.create_oval(x-size, y-size, x+size, y+size, fill=color, outline="", tags=(tag,))
         self.create_text(label_x, y, anchor="w", fill=color, text=label, font=(FONT, 9, "bold"))
-        if carried:
-            self.diamond(label_x+3, y-13, 5)
         if stun:
             self.create_text(label_x, y+14, anchor="w", fill=color, text=f"眩晕 {stun}", font=(FONT, 9, "bold"))
 
     def result(self, x, y):
         if self.state["status"] == "draw":
-            title, color = "超时平局", RELIC
+            title, color = "财富结算 · 平局", RELIC
         elif self.state["winner"] == "player":
             title, color = "你赢了", PLAYER
         else:
@@ -315,24 +229,22 @@ class Board(tk.Canvas):
 
 
 class GameWindow:
-    def __init__(self, window, engine, mode="player", seed=None, profile="dungeon"):
+    def __init__(self, window, engine, seed=None, profile="dungeon"):
         self.window = window
         self.engine = engine
         self.state = None
         self.busy = False
         self.running = True
         self.max_ticks = None
-        self.mode = mode
         self.seed = seed
         self.map_choice = tk.StringVar(window, value=MAP_LABELS[profile])
-        self.match_choice = tk.StringVar(window, value=MATCH_LABELS["classic"])
-        self.partner_choice = tk.StringVar(window, value="Seeker")
         self.held_keys = {}
         self.pending_direction = None
         self.move_timer = None
+        self.wait_timer = None
         self.interact_held = False
         self.interaction_menu = None
-        window.title("Relic Rush · 夺宝竞速")
+        window.title("Relic Rush · 地下城财富撤离")
         window.configure(bg=BACKGROUND)
         window.geometry("1030x770")
         window.minsize(764, 592)
@@ -342,8 +254,6 @@ class GameWindow:
                  font=(FONT, 20, "bold")).pack(side="left")
         self.tick = tk.Label(header, text="", bg=BACKGROUND, fg=MUTED, font=(FONT, 12))
         self.tick.pack(side="right")
-        self.mode_button = self.button(header, "双视角 V", self.toggle_mode)
-        self.mode_button.pack(side="right", padx=(0, 16), ipadx=8)
         self.profile_menu = tk.OptionMenu(header, self.map_choice, *MAP_LABELS.values())
         self.profile_menu.config(bg=PANEL, fg=TEXT, relief="flat", highlightthickness=0,
                                  activebackground=FLOOR, activeforeground=TEXT, font=(FONT, 10))
@@ -374,25 +284,13 @@ class GameWindow:
             scrollregion=self.sidebar_scroll.bbox("all")))
         self.sidebar_scroll.bind("<Configure>", lambda event: self.sidebar_scroll.itemconfigure(
             sidebar_item, width=event.width))
-        setup = tk.Frame(sidebar, bg=PANEL)
-        setup.pack(fill="x", pady=(0, 12))
-        tk.OptionMenu(setup, self.match_choice, *MATCH_LABELS.values(),
-                      command=self.select_match).pack(fill="x")
-        self.partner_menu = tk.OptionMenu(setup, self.partner_choice,
-                                          *(name for name, _ in STRATEGIES.values()),
-                                          command=self.describe_partner)
-        self.partner_menu.pack(fill="x", pady=(4, 0))
-        self.partner_note = self.label(setup, "", MUTED, 9)
-        self.partner_note.config(wraplength=204)
-        self.partner_note.pack(anchor="w", pady=(4, 0))
-        self.select_match()
-        self.title = self.label(sidebar, "选择模式后开始", TEXT, 15, True)
+        self.title = self.label(sidebar, "搜集金币后撤离", TEXT, 15, True)
         self.title.pack(anchor="w")
         self.detail = self.label(sidebar, "", MUTED)
         self.detail.pack(anchor="w", pady=(4, 10))
         self.label(sidebar, "方向键 / WASD · 上下左右", MUTED, 9).pack(anchor="w")
-        self.label(sidebar, "点击地图或金标，朝目标走一步", MUTED, 9).pack(anchor="w")
-        self.label(sidebar, "虚线攻击 · 蓝圈拾取 · 紫环传送门", MUTED, 9).pack(anchor="w")
+        self.label(sidebar, "E 开宝箱、交易、拾金或撤离", MUTED, 9).pack(anchor="w")
+        self.label(sidebar, "F 攻击 AI · 空格等待", MUTED, 9).pack(anchor="w")
         controls = tk.Frame(sidebar, bg=PANEL)
         controls.pack(fill="x", pady=(10, 9))
         self.attack_button = self.action_button(controls, "attack", "攻击 F")
@@ -412,8 +310,6 @@ class GameWindow:
             self.potion_buttons[kind] = (button, name)
         self.engine_label = self.label(sidebar, "", MUTED, 10)
         self.engine_label.pack(anchor="w", pady=(12, 8))
-        self.ai_detail = self.label(sidebar, "", RIVAL, 9)
-        self.ai_detail.config(justify="left", wraplength=204)
         self.history = tk.Listbox(sidebar, bg=PANEL, fg=TEXT, borderwidth=0,
                                   highlightthickness=0, font=(FONT, 9), activestyle="none", height=5)
         self.history.pack(fill="both", expand=True)
@@ -454,44 +350,25 @@ class GameWindow:
             self.sidebar_scroll.yview_scroll(-1 if upward else 1, "units")
             return "break"
 
-    def select_match(self, _selection=None):
-        team = self.match_choice.get() == MATCH_LABELS["team"]
-        self.partner_menu.config(state=tk.NORMAL if team else tk.DISABLED)
-        self.describe_partner()
-
-    def describe_partner(self, _selection=None):
-        description = ""
-        if self.match_choice.get() == MATCH_LABELS["team"]:
-            description = next(info for name, info in STRATEGIES.values()
-                               if name == self.partner_choice.get())
-        self.partner_note.config(text=description)
-
     def new(self):
         if not self.busy and self.interaction_menu is None:
+            self.stop_auto_wait()
             self.clear_keys()
             self.history.delete(0, tk.END)
             profile = next(key for key, label in MAP_LABELS.items() if label == self.map_choice.get())
-            mode = next(key for key, label in MATCH_LABELS.items() if label == self.match_choice.get())
-            request = {"command": "new", "profile": profile, "match_mode": mode}
-            if mode == "team":
-                request["teammate"] = next(key for key, (name, _) in STRATEGIES.items()
-                                           if name == self.partner_choice.get())
+            request = {"command": "new", "profile": profile}
             if self.seed is not None:
                 request["seed"] = self.seed
             self.send(request)
 
     def turn(self, action):
         if self.state and self.state["status"] == "running" and not self.busy and self.interaction_menu is None:
+            if self.state["exited"] and action != "wait":
+                return
             if action == "attack" and (cooldown := self.state["attack_cooldown"]):
                 self.log(f"攻击冷却中 · 剩余 {cooldown} Tick")
                 return
             self.send({"command": "turn", "action": action})
-
-    def toggle_mode(self):
-        if self.state is not None and not self.busy and self.interaction_menu is None:
-            self.clear_keys()
-            mode = "player" if self.mode == "shared" else "shared"
-            self.send({"command": "view", "mode": mode})
 
     def go_to(self, goal):
         self.turn({"kind": "move", "x": goal[0], "y": goal[1]})
@@ -528,10 +405,12 @@ class GameWindow:
         popup.title("附近可交互对象")
         popup.configure(bg=PANEL, padx=16, pady=14)
         popup.transient(self.window)
-        if any(option["offer"] for option in options):
-            gold = state["trade"]["gold"]
-            bag = f"{len(state['inventory'])}/{state['inventory_capacity']}"
-            self.label(popup, f"金币 {gold} · 背包 {bag}", TEXT, 11, True).pack(anchor="w", pady=(0, 8))
+        if any(option["offer"] is not None for option in options):
+            gold = state["gold"]
+            self.label(popup, f"金币 {gold}", TEXT, 11, True).pack(anchor="w", pady=(0, 8))
+        if any(option["type"] == "steal" for option in options):
+            self.label(popup, "窃取费为你当前金币的 40%，两个金额均向下取整。",
+                       MUTED, 9).pack(anchor="w", pady=(0, 8))
         choices = tk.Listbox(popup, bg=FLOOR, fg=TEXT, selectbackground="#365070",
                              font=(FONT, 10), exportselection=False, width=52, height=min(len(options), 9))
         choices.pack(fill="both", expand=True)
@@ -605,9 +484,6 @@ class GameWindow:
         if key in POTION_KEYS:
             self.use_potion(POTION_KEYS[key])
             return "break"
-        if key == "v":
-            self.toggle_mode()
-            return "break"
         return None
 
     def on_key_release(self, event):
@@ -633,7 +509,7 @@ class GameWindow:
     def send(self, request):
         self.busy = True
         self.sync_buttons()
-        self.engine.request({"mode": self.mode, **request})
+        self.engine.request(request)
 
     def poll(self):
         try:
@@ -654,190 +530,128 @@ class GameWindow:
 
     def sync_buttons(self):
         active = self.state is not None and self.state["status"] == "running" and not self.busy
+        on_map = active and not self.state["exited"]
         for button in self.action_buttons:
-            enabled = active and (button != self.attack_button or not self.state["attack_cooldown"])
+            enabled = active if button == self.wait_button else on_map
+            if enabled and button == self.attack_button and self.state["attack_cooldown"]:
+                enabled = False
             button.config(state="normal" if enabled else "disabled")
         bag = self.state.get("inventory", []) if self.state else []
         for kind, (button, name) in self.potion_buttons.items():
             count = bag.count(kind)
-            button.config(text=f"{name} ×{count}", state="normal" if active and count else "disabled")
+            button.config(text=f"{name} ×{count}", state="normal" if on_map and count else "disabled")
         self.new_button.config(state="disabled" if self.busy else "normal")
         self.profile_menu.config(state="disabled" if self.busy else "normal")
-        self.mode_button.config(state="disabled" if self.busy or self.state is None else "normal",
-                                text="玩家视角 V" if self.mode == "shared" else "双视角 V")
 
     def refresh(self, state):
         self.state = state
-        self.mode = state.get("mode", self.mode)
         self.board.show(state)
         self.new_button.config(text="重新开局")
         if "map" in state:
-            self.window.title(f"Relic Rush · {MAP_LABELS[state['map']['profile']]}")
-        self.max_ticks = state.get("max_ticks", self.max_ticks)
-        remaining = self.max_ticks-state["tick"]
-        refresh = state.get("next_refresh")
-        next_refresh = f" · 刷新 {refresh}" if refresh is not None else ""
-        self.tick.config(text=f"Tick {state['tick']} · 剩余 {remaining}{next_refresh}")
-        ranges = state["ranges"]
+            self.window.title(f"Relic Rush · {MAP_LABELS[state['map']['profile']]} · 种子 {state['seed']}")
+            self.max_ticks = state["max_ticks"]
+        self.tick.config(text=f"Tick {state['tick']} · 剩余 {self.max_ticks-state['tick']}")
         cooldown = state["attack_cooldown"]
-        attack_label = f"冷却 {cooldown} Tick" if cooldown else f"{ranges['attack']:g}"
+        attack_label = f"冷却 {cooldown} Tick" if cooldown else f"{state['ranges']['attack']:g}"
         self.attack_button.config(text=f"攻击 F · {attack_label}")
         options = state["interactions"]
         hint = interaction_label(options[0]) if len(options) == 1 else "附近交互" if options else "交互"
         self.interact_button.config(text=f"{hint} E")
-        treasure = state["treasure"]
-        titles = {"ground": "发现宝物", "unknown": "寻找宝物"}
-        title = titles.get(treasure["kind"], "你携带宝物" if treasure.get("owner") == "player" else "AI 携带宝物")
-        if treasure["kind"] == "ground":
-            source = state.get("treasure_source")
-            if source == "ai":
-                title = "AI 已看见宝物"
-            elif source == "ally":
-                title = "队友已看见宝物"
-        if state["status"] == "draw":
-            title = "超时平局"
-        elif state["status"] == "won":
-            if state.get("match_mode") == "team":
-                title = "你的队伍获胜" if state["winner"] == "player" else "敌方队伍获胜"
-            else:
-                title = "你赢了" if state["winner"] == "player" else "AI 赢了"
+        title = "已撤离 · 等待结算" if state["exited"] else "搜集财富"
+        details = [f"{state['room']} · 金币 {state['gold']}"]
+        if any(option["type"] == "steal" for option in options):
+            details.append("E · 窃贼服务：视野、窃取金币")
+        for field, label in (("stun", "眩晕"), ("stun_immunity", "免眩晕"), ("reach", "射程提升"),
+                             ("sight", "窃贼视野"), ("boss_protection", "Boss 保护")):
+            if state[field]:
+                details.append(f"{label} {state[field]} Tick")
+        if state["fortune"]:
+            details.append("下次宝箱金币翻倍")
+        if (boss := state["boss"]) is not None:
+            target = {"player": "你", "ai": "AI", "none": "无"}.get(boss["target"], "无")
+            details.append(f"莫诺陶洛斯正在追踪 {target}")
+        if state["enemy_exited"]:
+            details.append("AI 已撤离")
+        if (scores := state["scores"]) is not None:
+            title = {"player": "你赢了", "ai": "AI 赢了"}.get(state["winner"], "平局")
+            player = "未撤离" if scores["player"] is None else f"{scores['player']} 金币"
+            ai = "未撤离" if scores["ai"] is None else f"{scores['ai']} 金币"
+            details.extend((f"你的结算 · {player}", f"AI 的结算 · {ai}"))
         self.title.config(text=title)
-        coordinates = "，".join(f"{coordinate:.1f}" for coordinate in state["position"])
-        effects = []
-        for field, label in (("stun", "眩晕"), ("stun_immunity", "免眩晕"), ("reach", "射程提升")):
-            if state.get(field):
-                effects.append(f"{label} {state[field]}")
-        trade = state.get("trade", {})
-        details = [f"{state['room']} · {coordinates}", f"金币 {trade.get('gold', 0)}"]
-        intel = trade.get("intel")
-        if intel:
-            details.append(f"私有情报 · 剩余 {intel['remaining']} Tick")
-        if effects:
-            details.append(" · ".join(effects))
-        if state["status"] == "running" and (pickup := state.get("pickup")):
-            details.append(f"距宝物 {pickup['distance']:.2f} · 拾取范围 {pickup['radius']:g}")
-        if state["status"] == "running" and not cooldown and state["attack"] != "none":
-            details.append("按 F 攻击持宝者" if state["attack"] == "ready" else
-                           event_message({"kind": "rejected", "reason": state["attack"]}))
-        if not options and state["status"] == "running" and trade.get("npcs"):
-            nearby = next((npc for npc in trade["npcs"] if npc["room"] == state["room"]), None)
-            if nearby:
-                details.append("靠近 NPC 后按 E 交易")
-        for role in state.get("characters", ()):
-            if role["id"] != "player" and role["side"] == "player":
-                name = STRATEGIES[role["strategy"]][0]
-                task = role["task"]
-                purpose = TASK_LABELS.get(task["purpose"], task["purpose"]) if task else "待命"
-                stun = f" · 眩晕 {role['stun']}" if role["stun"] else ""
-                details.append(f"队友 {name} · {purpose}{stun}")
         self.detail.config(text="\n".join(details), justify="left")
-        engine = {"pddl": "Pyperplan", "local": "本地路径规划", "risk": "风险加权路径", "team_pddl": "协作 PDDL", "ready": "待规划"}.get(state["engine"], state["engine"])
-        self.engine_label.config(text=f"AI · {engine}")
-        if self.mode == "shared":
-            self.ai_detail.config(text=ai_summary(state["ai"]))
-            if not self.ai_detail.winfo_manager():
-                self.ai_detail.pack(anchor="w", before=self.history, pady=(0, 8))
-        else:
-            self.ai_detail.pack_forget()
+        engine = {"pddl": "Pyperplan", "local": "本地路径规划", "direct": "局部行动", "ready": "待规划"}
+        self.engine_label.config(text=f"AI · {engine[state['engine']]}")
         for event in state["events"]:
             self.log(event_message(event))
+        if state["exited"] and state["status"] == "running" and self.wait_timer is None:
+            self.wait_timer = self.window.after(60, self.wait_after_extraction)
+
+    def wait_after_extraction(self):
+        self.wait_timer = None
+        if self.running and self.state and self.state["exited"]:
+            self.turn("wait")
+
+    def stop_auto_wait(self):
+        if self.wait_timer is not None:
+            self.window.after_cancel(self.wait_timer)
+            self.wait_timer = None
 
     def close(self):
         self.running = False
+        self.stop_auto_wait()
         self.engine.close()
         self.window.destroy()
 
 
-def ai_summary(ai):
-    trace = ai["trace"]
-    seen = "宝物未知" if ai["treasure"]["kind"] == "unknown" else "已知宝物状态"
-    lines = [f"AI 在 {ai['room']} · {seen}"]
-    if trace is None:
-        return "\n".join(lines + ["本局尚未行动"])
-    purpose = {"search": "搜索", "collect": "取宝", "pursue": "追击", "deliver": "回基地",
-               "stunned": "眩晕", "wait": "等待", "interact": "交互", "escape": "脱身",
-               "intercept": "拦截", "supply": "补给", "portal": "传送",
-               "private": "私人行动"}.get(trace["purpose"], trace["purpose"])
-    lines.append(f"目标 {purpose} · {trace['goal']}")
-    reason = {"advance_to_goal": "沿路线接近目标", "immediate_delivery": "本轮可进己方基地",
-              "shorter_known_route": "已知传送门能缩短路线",
-              "available_interaction": "当前可直接交互", "take_local_potion": "拾取附近药剂",
-              "open_local_supply": "取得宝箱补给",
-              "cannot_act": "眩晕中", "no_destination": "没有可选目标",
-              "avoid_blocked_step": "换一步绕开连续受阻的位置",
-              "approach_supply": "接近值得获取的补给", "approach_portal": "接近已知捷径",
-              "merchant_purchase": "用金币补充药剂", "approach_merchant": "接近已知商人",
-              "collect_coin": "补充金币"}.get(trace.get("reason"))
-    if reason:
-        lines.append(reason)
-    action = trace["action"]
-    if action["kind"] == "move":
-        x, y = trace["to"]
-        move = "移动未完成" if trace["from"] == trace["to"] else f"移动到 {x:.0f}, {y:.0f}"
-        lines.append(f"本轮 {move}")
-    else:
-        name = ACTION_NAMES.get(action["kind"], action["kind"])
-        lines.append(f"本轮 {name}")
-    if trace["route"]:
-        lines.append("路线 " + " → ".join(trace["route"]))
-    if trace["events"]:
-        lines.append(event_message(trace["events"][-1]))
-    return "\n".join(lines)
-
-
 def interaction_label(option, detailed=False):
-    action, kind, offer = option["action"], option["type"], option["offer"]
-    if offer:
-        name = "购买遗物情报" if kind == "intel" else f"购买{POTIONS[kind]}药剂"
-        if detailed:
-            name += f" · {offer['price']} 金币"
-            name += f" · 锁定 {offer['duration']} Tick" if kind == "intel" else f" · 库存 {offer['stock']}"
-    else:
-        name = f"拾取{POTIONS[kind]}药剂" if action == "take_item" else ACTION_NAMES[action]
-        if detailed:
+    kind, cost = option["type"], option["offer"]
+    name = {"chest": "开启宝箱", "coin": "拾取金币", "extract": "撤离地下城",
+            "fortune": "购买收益药剂", "vision": "购买 Boss 和 AI 视野",
+            "steal": "窃取 AI 当前金币的 50%"}[kind]
+    if detailed:
+        if cost is not None:
+            name += f" · 支付 {cost} 金币"
+        else:
             x, y = option["position"]
             name += f" · ({x:g}, {y:g})"
-    if detailed and option["status"] != "ready":
-        name += " · " + event_message({"kind": "rejected", "reason": option["status"]})
     return name
 
 
 def event_message(event):
     kind = event["kind"]
-    who = "你" if event.get("actor") == "player" else "AI"
-    if kind == "coin_taken":
-        return f"{who}取得 {event['amount']} 金币"
+    amount = event.get("amount", 0)
+    if kind == "chest_coins":
+        return f"宝箱中有 {amount} 金币"
+    if kind == "chest_potion":
+        return f"宝箱中有{POTIONS[event['potion']]}药剂"
+    if kind == "chest_full":
+        return "背包已满 · 宝箱留下 1 枚金币"
+    if kind == "collected":
+        return f"拾到 {amount} 金币"
+    if kind == "trap":
+        return f"宝箱陷阱吞掉 {amount} 金币" if event["trap"] == "gold" else f"宝箱陷阱 · 眩晕 {amount} Tick"
+    if kind == "boss_hit":
+        return f"莫诺陶洛斯命中 · 掉落 {amount} 金币"
+    if kind == "hit":
+        who = "击中 AI" if event["actor"] == "player" else "被 AI 击中"
+        return f"{who} · 掉落 {amount} 金币"
     if kind == "bought":
-        return f"{who}购买了{POTIONS.get(event['product'], event['product'])}药剂"
-    if kind == "intel_bought":
-        return "已获得私有遗物情报，所在房间暂时停止换位"
-    description = {"refreshed": "空房发生换位", "dungeon_event": "地下城的空房发生变化",
-                   "opened": f"{who}开启宝箱", "teleported": f"{who}通过传送门",
-                   "picked": f"{who}取得宝物", "dropped": "攻击命中，AI 掉落宝物" if who == "AI" else "你被击中，宝物已落地",
-                   "won": f"{who}带回了宝物", "trapped": "触发伪装药剂陷阱"}
-    if kind in description:
-        return description[kind]
-    if kind in {"item_taken", "used"}:
-        potion = POTIONS.get(event["potion"], "未知") + "药剂"
-        return who + ("拾取了" if kind == "item_taken" else "使用了") + potion
+        label = {"fortune": "收益药剂", "vision": "Boss 和 AI 的视野", "steal": f"窃取 {amount} 金币"}
+        return f"支付 {event['cost']} 金币 · {label[event['product']]}"
+    if kind == "used":
+        return f"使用了{POTIONS[event['potion']]}药剂"
+    if kind == "extracted":
+        return f"你带着 {amount} 金币离开地下城" if event["actor"] == "player" else "AI 已撤离"
+    if kind == "settled":
+        return "本局财富已结算"
     return {"wall": "路线受墙体阻挡", "collision": "移动发生冲突", "stunned": "眩晕中",
-            "no_item": "所选药剂当前不可拾取", "bag_full": "药剂背包已满",
-            "no_potion": "没有这类药剂", "stale_interaction": "交互目标已变化，请重新按 E",
-            "friendly_target": "持宝者是队友",
-            "attack_cooldown": "攻击冷却中",
-            "attack_out_of_range": "持宝者超出攻击范围", "attack_wall": "攻击被墙体阻挡",
-            "blocked": "拾取路径被挡住",
-            "item_contested": "这瓶药剂已被对手抢先拾取",
-            "no_coin":"附近没有金币", "coin_contested":"金币已被抢先拾取",
-            "merchant_out_of_range":"超出商人交易范围", "thief_out_of_range":"超出窃贼交易范围",
-            "sold_out":"药剂已售罄", "insufficient_gold":"金币不足",
-            "intel_unavailable":"遗物情报当前不可购买", "unknown_product":"商品不存在",
-            "trade_unavailable":"经典地图没有交易服务",
-            "no_closed_chest": "附近没有未开的宝箱",
-            "no_portal": "附近没有可用传送门", "portal_occupied": "传送落点当前不可用",
-            "portal_blocked": "本轮传送受阻", "portal_carry": "持宝时无法传送",
-            "no_relic": "附近没有可拾取的宝物", "no_target": "攻击范围内没有可命中的持宝者"}.get(
-                event.get("reason"), "动作无效")
+            "no_chest": "宝箱当前无法开启", "no_coin": "金币当前无法拾取",
+            "no_service": "交易对象已离开或超出距离", "no_potion": "背包中没有这类药剂",
+            "bag_full": "背包已满", "stale_interaction": "交互目标已变化，请重新按 E",
+            "attack_cooldown": "攻击冷却中", "attack_out_of_range": "AI 超出攻击范围",
+            "attack_wall": "攻击被墙体阻挡", "no_target": "AI 已撤离或当前不可攻击",
+            "insufficient_gold": "金币不足", "nothing_to_steal": "当前无法从 AI 窃取金币",
+            "no_exit": "探索后回己方撤离点再撤离", "extracted": "你已撤离"}.get(event.get("reason"), "动作无效")
 
 
 def find_swipl(explicit):
@@ -860,7 +674,6 @@ def find_swipl(explicit):
 def main():
     args = argparse.ArgumentParser(description=__doc__)
     args.add_argument("--swipl", help="Path to the SWI-Prolog executable")
-    args.add_argument("--shared", action="store_true", help="Start in the shared view")
     args.add_argument("--seed", type=int, help="Repeat the same randomized opening and events")
     args.add_argument("--profile", choices=("classic", "dungeon"), default="dungeon")
     parsed = args.parse_args()
@@ -872,7 +685,7 @@ def main():
         messagebox.showerror("Relic Rush", str(error), parent=window)
         window.destroy()
         return 1
-    GameWindow(window, engine, "shared" if parsed.shared else "player", parsed.seed, parsed.profile)
+    GameWindow(window, engine, parsed.seed, parsed.profile)
     window.mainloop()
     return 0
 

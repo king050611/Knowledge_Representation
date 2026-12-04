@@ -8,7 +8,7 @@
 :- begin_tests(architecture).
 
 test(public_entry_is_loaded) :-
-    assertion(predicate_property(user:start, imported_from(relic_rush_game))).
+    assertion(predicate_property(user:start, imported_from(relic_rush_wealth_game))).
 
 test(course_runner_is_loaded) :-
     assertion(predicate_property(pyperplan_runner:run_pyperplan_soln(_, _, _, _), exported)).

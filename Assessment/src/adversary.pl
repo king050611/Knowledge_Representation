@@ -1,6 +1,6 @@
 :- module(relic_rush_adversary,
           [new_adversary/1, refresh_adversary/2, adversary_feedback/3, adversary_feedback/4,
-           adversary_action/6, adversary_action/7, planned_step/5]).
+           adversary_action/6, adversary_action/7, planned_step/5, crossing_target/5]).
 
 :- use_module(config, [game_parameter/2]).
 :- use_module(world_map, [base/3, room/2, room_at/3, room_center/2, passage/3,

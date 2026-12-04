@@ -1,1 +1,1 @@
-:- use_module('src/game', [start/0, start/2]).
+:- use_module('src/wealth_game', [start/0]).

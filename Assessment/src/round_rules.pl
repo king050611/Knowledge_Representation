@@ -1,5 +1,6 @@
 :- module(relic_rush_round, [resolve_round/5, resolve_round/4, relic_pickup_status/6,
-                               attack_status/5, attack_cooldown/3, stun_immunity/3]).
+                               attack_status/5, attack_cooldown/3, stun_immunity/3,
+                               movement_step/5, travel_in_order/3]).
 
 :- use_module(config, [game_parameter/2]).
 :- use_module(roster, [actor_side/3, rivals/3, turn_order/3]).
