@@ -1,7 +1,9 @@
 :- module(relic_rush_map,
           [ room/2,
             room_center/2,
+            map_geometry/1,
             room_at/3,
+            position_room/2,
             interior_point/3,
             legal_position/2,
             connected/2,
@@ -255,3 +257,15 @@ segment_distance(position(X,Y), position(AX,AY), position(BX,BY), D) :-
     ; T is max(0, min(1, ((X-AX)*VX+(Y-AY)*VY)/Len2)) ),
     on_segment(position(AX,AY), position(BX,BY), T, Closest),
     distance(position(X,Y), Closest, D).
+
+position_room(position(X,Y),Room) :- once(room_at(X,Y,Room)).
+
+map_geometry(Map) :-
+    findall(_{id:Room, bounds:[L,T,R,B], base:Base},
+            ( room(Room, bounds(L,T,R,B)),
+              ( base(Actor, Room, _) -> Base = Actor ; Base = none )
+            ), Rooms),
+    findall(_{rooms:[A,B], axis:Axis, fixed:Fixed, low:Low, high:High},
+            ( passage(A, B, doorway(Axis, Fixed, Low, High)), A @< B ), Doors),
+    map_profile(Profile), length(Rooms, Count),
+    Map = map{rooms:Rooms, doors:Doors, profile:Profile, room_count:Count}.

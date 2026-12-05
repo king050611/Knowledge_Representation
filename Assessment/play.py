@@ -9,7 +9,7 @@ from queue import Empty, Queue
 import shutil
 import subprocess
 import sys
-from threading import Thread
+from threading import Event, Thread
 
 
 def launch_with_tk():
@@ -32,8 +32,8 @@ def launch_with_tk():
             continue
         if probe.returncode == 0:
             return subprocess.call([str(candidate), str(Path(__file__).resolve()), *sys.argv[1:]])
-    print("当前 Python 缺少 Tkinter。请使用带 Tcl/Tk 的 Python，"
-          "或将 RELIC_RUSH_PYTHON 设为可用的 python.exe 路径。", file=sys.stderr)
+    print("Tkinter is unavailable. Use a Python installation that includes Tcl/Tk, "
+          "or set RELIC_RUSH_PYTHON to its executable.", file=sys.stderr)
     return 1
 
 
@@ -58,14 +58,20 @@ RIVAL = "#ff8c86"
 BOSS = "#c6a1ff"
 RELIC = "#ffcf6e"
 PICKUP_RANGE = "#86dcff"
-FONT = "Microsoft YaHei UI" if os.name == "nt" else "TkDefaultFont"
+FONT = "Segoe UI" if os.name == "nt" else "TkDefaultFont"
 MOVEMENT_KEYS = {"w": "n", "up": "n", "s": "s", "down": "s",
                  "a": "w", "left": "w", "d": "e", "right": "e"}
-POTIONS = {"stun": "眩晕", "fortune": "收益"}
+POTIONS = {"stun": "Stun", "fortune": "Fortune"}
 ACTION_KEYS = {"space": "wait"}
 POTION_KEYS = {"1": "stun", "3": "fortune"}
-STUN_TARGETS = {"opponent": "敌方 AI", "boss": "莫诺陶洛斯"}
-MAP_LABELS = {"dungeon": "地下城 · 18 房", "classic": "经典图 · 8 房"}
+STUN_TARGETS = {"opponent": "Opponent", "boss": "Minotaur"}
+MAP_LABELS = {"dungeon": "Dungeon (18 rooms)", "classic": "Classic (8 rooms)"}
+def room_label(room_id):
+    if room_id.startswith("room") and room_id[4:].isdigit():
+        return f"Room {room_id[4:]}"
+    return room_id.replace("_", " ").title()
+
+
 class Engine:
     def __init__(self, swipl):
         command = [swipl, "-q", "-f", "none", "-s", str(ROOT / "src" / "wealth_game.pl"),
@@ -82,6 +88,7 @@ class Engine:
         )
         self.outgoing = Queue()
         self.incoming = Queue()
+        self.failed = Event()
         Thread(target=self._work, daemon=True).start()
 
     def _work(self):
@@ -91,13 +98,23 @@ class Engine:
                 self.process.stdin.flush()
                 line = self.process.stdout.readline()
                 if not line:
-                    raise RuntimeError("Prolog 进程已退出。")
+                    raise RuntimeError("The Prolog process has exited.")
                 self.incoming.put(json.loads(line))
         except (OSError, ValueError, RuntimeError) as error:
-            self.incoming.put({"ok": False, "error": str(error)})
+            self.failed.set()
+            print(f"Prolog connection failed: {error}", file=sys.stderr)
+            self.incoming.put(self.connection_error())
+
+    @staticmethod
+    def connection_error():
+        return {"ok": False, "fatal": True,
+                "error": "The game engine stopped. Close and reopen Relic Rush."}
 
     def request(self, payload):
-        self.outgoing.put(payload)
+        if self.failed.is_set():
+            self.incoming.put(self.connection_error())
+        else:
+            self.outgoing.put(payload)
 
     def close(self):
         self.outgoing.put(None)
@@ -162,7 +179,7 @@ class Board(tk.Canvas):
                     self.create_line(x0+2, seam, x1-2, seam, fill="#20252d")
                     offset = (.27 if row % 2 else .62)*(x1-x0)
                     self.create_line(x0+offset, seam, x0+offset, seam+(y1-y0)/5-2, fill="#20252d")
-            label = "共同撤离点" if is_exit else "你的出生点" if own else "AI 出生点" if enemy else room_id.replace("room", "房间 ")
+            label = "Shared Extraction Point" if is_exit else "Your Spawn Point" if own else "AI Spawn Point" if enemy else room_label(room_id)
             color = RELIC if is_exit else TEXT if own or enemy else MUTED
             self.create_text((x0+x1)/2, y0+18, text=label, fill=color,
                              font=(FONT, 10, "bold"))
@@ -176,7 +193,7 @@ class Board(tk.Canvas):
         for fixture in self.state["fixtures"]:
             self.fixture(fixture)
         for npc in self.state["npcs"]:
-            name = "商人" if npc["kind"] == "merchant" else "窃贼"
+            name = "Merchant" if npc["kind"] == "merchant" else "Thief"
             self.token(npc["position"], "#91daa9", name, 0, npc["kind"])
         if (enemy := self.state["enemy"]) is not None:
             self.token(enemy, RIVAL, "AI", self.state["enemy_stun"], "ai_token",
@@ -186,9 +203,9 @@ class Board(tk.Canvas):
             radius = boss["radius"]*self.scale
             self.create_oval(x-radius, y-radius, x+radius, y+radius,
                              outline=BOSS, dash=(3, 3), tags=("boss_range",))
-            self.token(boss["position"], BOSS, "莫诺陶洛斯", boss["stun"], "boss_token")
+            self.token(boss["position"], BOSS, "Minotaur", boss["stun"], "boss_token")
         if not self.state["exited"]:
-            self.token(self.state["position"], PLAYER, "你", self.state["stun"], "player_token",
+            self.token(self.state["position"], PLAYER, "You", self.state["stun"], "player_token",
                        phased=self.state["boss_phasing"] > 0)
         if self.state["status"] != "running":
             self.result(width/2, height/2)
@@ -219,16 +236,16 @@ class Board(tk.Canvas):
                          outline=color if phased else "", dash=(2, 2) if phased else (), tags=(tag,))
         self.create_text(label_x, y, anchor="w", fill=color, text=label, font=(FONT, 9, "bold"))
         if stun:
-            effect = f"眩晕 {stun} · 虚化" if phased else f"眩晕 {stun}"
+            effect = f"Stunned {stun} · Phased" if phased else f"Stunned {stun}"
             self.create_text(label_x, y+14, anchor="w", fill=color, text=effect, font=(FONT, 9, "bold"))
 
     def result(self, x, y):
         if self.state["status"] == "draw":
-            title, color = "财富结算 · 平局", RELIC
+            title, color = "Draw", RELIC
         elif self.state["winner"] == "player":
-            title, color = "你赢了", PLAYER
+            title, color = "Victory", PLAYER
         else:
-            title, color = "AI 赢了", RIVAL
+            title, color = "Defeat", RIVAL
         self.create_rectangle(x-113, y-32, x+113, y+32, fill=BACKGROUND, outline=color, width=2)
         self.create_text(x, y, text=title, fill=color, font=(FONT, 19, "bold"))
 
@@ -255,7 +272,7 @@ class GameWindow:
         self.interact_held = False
         self.interaction_menu = None
         self.stun_menu = tk.Menu(window, tearoff=False)
-        window.title("Relic Rush · 地下城财富撤离")
+        window.title("Relic Rush · Dungeon Extraction")
         window.configure(bg=BACKGROUND)
         window.geometry("1030x770")
         window.minsize(764, 592)
@@ -269,12 +286,12 @@ class GameWindow:
         self.profile_menu.config(bg=PANEL, fg=TEXT, relief="flat", highlightthickness=0,
                                  activebackground=FLOOR, activeforeground=TEXT, font=(FONT, 10))
         self.profile_menu.pack(side="left", padx=(12, 4))
-        self.label(header, "下局地图", MUTED, 9).pack(side="left")
+        self.label(header, "Map", MUTED, 9).pack(side="left")
         self.ai_menu = tk.OptionMenu(header, self.ai_choice, *AI_PROFILES)
         self.ai_menu.config(bg=PANEL, fg=TEXT, relief="flat", highlightthickness=0,
                             activebackground=FLOOR, activeforeground=TEXT, font=(FONT, 10))
         self.ai_menu.pack(side="left", padx=(12, 4))
-        self.label(header, "下局 AI", MUTED, 9).pack(side="left")
+        self.label(header, "AI strategy", MUTED, 9).pack(side="left")
         main = tk.Frame(window, bg=BACKGROUND)
         main.pack(fill="both", expand=True, padx=15, pady=(8, 15))
         self.board = Board(main, self.go_to)
@@ -283,12 +300,12 @@ class GameWindow:
         sidebar_panel.pack(side="right", fill="y", padx=(6, 0))
         footer = tk.Frame(sidebar_panel, bg=PANEL, padx=8, pady=8)
         footer.pack(side="bottom", fill="x")
-        self.new_button = self.button(footer, "开始对局", self.new, primary=True)
+        self.new_button = self.button(footer, "New Game", self.new, primary=True)
         self.new_button.pack(side="left", fill="x", expand=True, padx=(0, 4))
-        self.interact_button = self.button(footer, "交互 E", self.interact)
+        self.interact_button = self.button(footer, "Interact (E)", self.interact)
         self.interact_button.pack(side="right", fill="x", expand=True, padx=(4, 0))
 
-        self.sidebar_scroll = tk.Canvas(sidebar_panel, bg=PANEL, width=234, height=1,
+        self.sidebar_scroll = tk.Canvas(sidebar_panel, bg=PANEL, width=284, height=1,
                                         highlightthickness=0, yscrollincrement=16)
         scrollbar = tk.Scrollbar(sidebar_panel, orient="vertical", command=self.sidebar_scroll.yview)
         self.sidebar_scroll.configure(yscrollcommand=scrollbar.set)
@@ -300,16 +317,18 @@ class GameWindow:
             scrollregion=self.sidebar_scroll.bbox("all")))
         self.sidebar_scroll.bind("<Configure>", lambda event: self.sidebar_scroll.itemconfigure(
             sidebar_item, width=event.width))
-        self.title = self.label(sidebar, "搜集金币后撤离", TEXT, 15, True)
+        self.title = self.label(sidebar, "Collect gold and extract", TEXT, 15, True)
+        self.title.config(wraplength=254, justify="left")
         self.title.pack(anchor="w")
         self.detail = self.label(sidebar, "", MUTED)
+        self.detail.config(justify="left", wraplength=254)
         self.detail.pack(anchor="w", pady=(4, 10))
-        self.label(sidebar, "方向键 / WASD · 上下左右", MUTED, 9).pack(anchor="w")
-        self.label(sidebar, "E 开宝箱、交易、拾金或撤离", MUTED, 9).pack(anchor="w")
-        self.label(sidebar, "1 选择眩晕目标 · 3 收益药剂 · 空格等待", MUTED, 9).pack(anchor="w")
+        self.label(sidebar, "Move with the arrow keys or WASD.", MUTED, 9).pack(anchor="w")
+        self.label(sidebar, "Press E to interact.", MUTED, 9).pack(anchor="w")
+        self.label(sidebar, "1 Stun · 3 Fortune · Space Wait", MUTED, 9).pack(anchor="w")
         controls = tk.Frame(sidebar, bg=PANEL)
         controls.pack(fill="x", pady=(10, 9))
-        self.wait_button = self.action_button(controls, "wait", "等待 空格")
+        self.wait_button = self.action_button(controls, "wait", "Wait (Space)")
         self.wait_button.pack(fill="x", padx=2, pady=2)
         inventory = tk.Frame(sidebar, bg=PANEL)
         inventory.pack(fill="x", pady=(0, 8))
@@ -327,7 +346,7 @@ class GameWindow:
         self.history.pack(fill="both", expand=True)
         if self.ai_debug:
             self.debug_label = self.label(sidebar, "", MUTED, 9)
-            self.debug_label.config(justify="left", wraplength=207)
+            self.debug_label.config(justify="left", wraplength=254)
             self.debug_label.pack(fill="x", pady=(10, 0))
         window.bind("<KeyPress>", self.on_key)
         window.bind("<KeyRelease>", self.on_key_release)
@@ -379,7 +398,8 @@ class GameWindow:
             self.send(request)
 
     def turn(self, action):
-        if self.state and self.state["status"] == "running" and not self.busy and self.interaction_menu is None:
+        if (self.state and self.state["status"] == "running" and not self.busy
+                and not self.engine.failed.is_set() and self.interaction_menu is None):
             if self.state["exited"] and action != "wait":
                 return
             self.send({"command": "turn", "action": action})
@@ -413,7 +433,7 @@ class GameWindow:
             return
         options = self.state["interactions"]
         if not options:
-            self.log("附近没有可交互对象")
+            self.log("Nothing is within interaction range.")
             return
         if not any(option["status"] == "ready" or option["confirm"] for option in options):
             reasons = dict.fromkeys(event_message({"kind": "rejected", "reason": option["status"]})
@@ -434,14 +454,14 @@ class GameWindow:
         state = self.state
         popup = tk.Toplevel(self.window)
         self.interaction_menu = popup
-        popup.title("附近可交互对象")
+        popup.title("Nearby Interactions")
         popup.configure(bg=PANEL, padx=16, pady=14)
         popup.transient(self.window)
         if any(option["offer"] is not None for option in options):
             gold = state["gold"]
-            self.label(popup, f"金币 {gold}", TEXT, 11, True).pack(anchor="w", pady=(0, 8))
+            self.label(popup, f"Gold {gold}", TEXT, 11, True).pack(anchor="w", pady=(0, 8))
         if any(option["type"] == "steal" for option in options):
-            self.label(popup, "窃取费为你当前金币的 40%，两个金额均向下取整。",
+            self.label(popup, "The fee is 40% of your gold. Both amounts are rounded down.",
                        MUTED, 9).pack(anchor="w", pady=(0, 8))
         choices = tk.Listbox(popup, bg=FLOOR, fg=TEXT, selectbackground="#365070",
                              font=(FONT, 10), exportselection=False, width=52, height=min(len(options), 9))
@@ -477,9 +497,9 @@ class GameWindow:
                 x, y = self.board.point(*option["position"])
                 self.board.create_oval(x-14, y-14, x+14, y+14, outline=RELIC, width=2, tags="interaction_target")
 
-        confirm_button = self.button(footer, "确认 Enter", confirm, primary=True)
+        confirm_button = self.button(footer, "Confirm (Enter)", confirm, primary=True)
         confirm_button.pack(side="left", fill="x", expand=True)
-        self.button(footer, "取消 Esc", dismiss).pack(side="right", fill="x", expand=True, padx=(8, 0))
+        self.button(footer, "Cancel (Esc)", dismiss).pack(side="right", fill="x", expand=True, padx=(8, 0))
         choices.bind("<<ListboxSelect>>", highlight)
         choices.bind("<Double-Button-1>", confirm)
         popup.bind("<Return>", confirm)
@@ -553,15 +573,20 @@ class GameWindow:
             if response.get("ok"):
                 self.refresh(response)
             else:
-                self.log(response.get("error", "连接失败"))
-                if self.state is None:
-                    self.title.config(text="启动失败")
+                self.log(response.get("error", "Connection failed"))
+                if response.get("fatal"):
+                    self.stop_auto_wait()
+                    self.clear_keys()
+                    self.title.config(text="Game engine disconnected")
+                elif self.state is None:
+                    self.title.config(text="Startup failed")
             self.sync_buttons()
         if self.running:
             self.window.after(30, self.poll)
 
     def sync_buttons(self):
-        active = self.state is not None and self.state["status"] == "running" and not self.busy
+        available = not self.busy and not self.engine.failed.is_set()
+        active = available and self.state is not None and self.state["status"] == "running"
         on_map = active and not self.state["exited"]
         self.wait_button.config(state="normal" if active else "disabled")
         self.interact_button.config(state="normal" if on_map else "disabled")
@@ -570,68 +595,66 @@ class GameWindow:
             count = bag.count(kind)
             enabled = on_map and count and (kind != "stun" or self.state["stun_targets"])
             button.config(text=f"{name} ×{count}", state="normal" if enabled else "disabled")
-        self.new_button.config(state="disabled" if self.busy else "normal")
-        self.profile_menu.config(state="disabled" if self.busy else "normal")
-        self.ai_menu.config(state="disabled" if self.busy else "normal")
+        self.new_button.config(state="normal" if available else "disabled")
+        self.profile_menu.config(state="normal" if available else "disabled")
+        self.ai_menu.config(state="normal" if available else "disabled")
 
     def show_decision(self, data):
         known = data["known"]
         lines = [
-            "AI 决策调试",
-            f"目标 {data['goal']} · 威胁 {data['threat']}",
-            f"已见房间 {len(data['rooms'])}/{len(self.board.board['rooms'])}",
-            f"行动 {data['selected']} · 结果 {data['result']}",
-            f"{data['engine']} · 原因 {data['reason']} / {data['plan_reason']}",
-            "计划 " + " → ".join(data["plan"]),
+            "AI Decision Panel",
+            f"Current Goal {data['goal']}\nThreat Level {data['threat']}",
+            f"Rooms observed {len(data['rooms'])}/{len(self.board.board['rooms'])}",
+            f"Action {data['selected']}\nResult {data['result']}",
+            f"{data['engine']}\nDecision Reason {data['reason']}\nReplanning Reason {data['plan_reason']}",
+            "Plan " + " → ".join(data["plan"]),
         ]
         best = {}
         for candidate in data["candidates"]:
             best.setdefault(candidate["category"], candidate)
         for category, item in best.items():
-            lines.append(f"{category} {item['utility']:.2f} · {item['target']} @ {item['room']}")
-            lines.append(f"  收益 {item['gain']:.1f} · 信息 {item['information']:.1f} · 竞争 {item['competitive']:.1f}"
-                         f"\n  风险 {item['risk']:.1f} · 成本 {item['travel']:.1f}")
+            lines.append(f"{category.title()} {item['utility']:.2f} · {item['target']} @ {room_label(item['room'])}")
+            lines.append(f"  Gain {item['gain']:.1f} · Info {item['information']:.1f} · Competition {item['competitive']:.1f}"
+                         f"\n  Risk {item['risk']:.1f} · Cost {item['travel']:.1f}")
         if known:
-            lines.extend([f"AI 金币 {known['gold']} · 背包 {', '.join(known['bag'])}",
-                          f"对手 {known['opponent']}", f"Boss {known['boss']}", f"物资 {known['stock']}"])
+            lines.extend([f"AI gold {known['gold']} · Inventory {', '.join(known['bag'])}",
+                          f"Opponent {known['opponent']}", f"Minotaur {known['boss']}", f"Known supplies {known['stock']}"])
         self.debug_label.config(text="\n".join(lines))
 
     def refresh(self, state):
         self.state = state
         self.board.show(state)
-        self.new_button.config(text="重新开局")
         if "map" in state:
-            self.window.title(f"Relic Rush · {MAP_LABELS[state['map']['profile']]} · 种子 {state['seed']}")
+            self.window.title(f"Relic Rush · {MAP_LABELS[state['map']['profile']]} · Seed {state['seed']}")
             self.max_ticks = state["max_ticks"]
-        self.tick.config(text=f"Tick {state['tick']} · 剩余 {self.max_ticks-state['tick']}")
+        self.tick.config(text=f"Tick {state['tick']} · Time Remaining {self.max_ticks-state['tick']}")
         options = state["interactions"]
-        hint = interaction_label(options[0]) if len(options) == 1 else "附近交互" if options else "交互"
-        self.interact_button.config(text=f"{hint} E")
-        title = "已撤离 · 等待结算" if state["exited"] else "搜集财富"
-        details = [f"{state['room']} · 金币 {state['gold']}", f"共同撤离房 · {state['exit_room']}"]
+        title = "Extraction successful" if state["exited"] else "Collect gold"
+        details = [f"{room_label(state['room'])} · Gold {state['gold']}",
+                   f"Shared Extraction · {room_label(state['exit_room'])}"]
         if any(option["type"] == "steal" for option in options):
-            details.append("E · 窃贼服务：视野、窃取金币")
-        for field, label in (("stun", "眩晕"), ("stun_immunity", "免眩晕"),
-                             ("sight", "窃贼视野"), ("boss_protection", "Boss 保护")):
+            details.append("E · Thief services")
+        for field, label in (("stun", "Stunned"), ("stun_immunity", "Stun Immunity"),
+                             ("sight", "Thief Intel"), ("boss_protection", "Minotaur Protection")):
             if state[field]:
-                details.append(f"{label} {state[field]} Tick")
+                details.append(f"{label} {state[field]} ticks")
         if state["fortune"]:
-            details.append("下次宝箱金币翻倍")
+            details.append("Double gold from the next gold chest")
         if state["spectator"] is not None:
             details.extend(spectator_lines(state["spectator"]))
         elif (boss := state["boss"]) is not None:
             if boss["stun"]:
-                details.append(f"莫诺陶洛斯眩晕 {boss['stun']} Tick")
+                details.append(f"Minotaur stunned for {boss['stun']} ticks")
             else:
-                target = {"player": "你", "ai": "AI", "none": "无"}.get(boss["target"], "无")
-                details.append(f"莫诺陶洛斯正在追踪 {target}")
+                target = {"player": "You", "ai": "AI", "none": "None"}.get(boss["target"], "None")
+                details.append(f"Minotaur is pursuing {target}.")
         if state["enemy_exited"] and state["spectator"] is None:
-            details.append("AI 已撤离")
+            details.append("AI extracted")
         if (scores := state["scores"]) is not None:
-            title = {"player": "你赢了", "ai": "AI 赢了"}.get(state["winner"], "平局")
-            player = "未撤离" if scores["player"] is None else f"{scores['player']} 金币"
-            ai = "未撤离" if scores["ai"] is None else f"{scores['ai']} 金币"
-            details.extend((f"你的结算 · {player}", f"AI 的结算 · {ai}"))
+            title = {"player": "Victory", "ai": "Defeat"}.get(state["winner"], "Draw")
+            player = "Did not extract" if scores["player"] is None else f"{scores['player']} gold"
+            ai = "Did not extract" if scores["ai"] is None else f"{scores['ai']} gold"
+            details.extend((f"Your score · {player}", f"AI score · {ai}"))
         self.title.config(text=title)
         self.detail.config(text="\n".join(details), justify="left")
         self.engine_label.config(text=f"AI · {state['ai_profile'].title()}")
@@ -661,12 +684,12 @@ class GameWindow:
 
 def interaction_label(option, detailed=False):
     kind, cost = option["type"], option["offer"]
-    name = {"chest": "开启宝箱", "coin": "拾取金币", "extract": "撤离地下城",
-            "fortune": "购买收益药剂", "vision": "购买 Boss 和 AI 视野",
-            "steal": "窃取 AI 当前金币的 50%"}[kind]
+    name = {"chest": "Open Chest", "coin": "Collect Gold", "extract": "Extract",
+            "fortune": "Buy Fortune Potion", "vision": "Buy Thief Intel",
+            "steal": "Steal 50% of AI gold"}[kind]
     if detailed:
         if cost is not None:
-            name += f" · 支付 {cost} 金币"
+            name += f" · Cost {cost} gold"
         else:
             x, y = option["position"]
             name += f" · ({x:g}, {y:g})"
@@ -674,55 +697,55 @@ def interaction_label(option, detailed=False):
 
 
 def spectator_lines(activity):
-    actions = {"wait": "等待", "stunned": "眩晕中", "move": "移动",
-               "collect": "拾取金币", "open": "开启宝箱", "buy": "交易",
-               "use": "使用药剂", "extract": "已撤离", "hit": "命中", "blocked": "移动受阻"}
+    actions = {"wait": "Waiting", "stunned": "Stunned", "move": "Moving",
+               "collect": "Collect Gold", "open": "Open Chest", "buy": "Trading",
+               "use": "Using a Potion", "extract": "Extracted", "hit": "Hit", "blocked": "Blocked"}
     ai, boss = activity["ai"], activity["boss"]
-    ai_text = actions.get(ai["action"], "等待")
+    ai_text = actions.get(ai["action"], "Waiting")
     if ai["blocked"]:
-        ai_text += " · 未完成"
+        ai_text += " · Action failed"
     boss_text = actions[boss["action"]]
     if boss["target"] != "none":
-        target = {"player": "你", "ai": "AI"}[boss["target"]]
-        boss_text += f" · 目标 {target}"
-    return ["撤离房观战", f"AI · {ai_text}", f"米诺陶洛斯 · {boss_text}"]
+        target = {"player": "You", "ai": "AI"}[boss["target"]]
+        boss_text += f" · Target {target}"
+    return ["Spectator Mode", f"AI · {ai_text}", f"Minotaur · {boss_text}"]
 
 
 def event_message(event):
     kind = event["kind"]
     amount = event.get("amount", 0)
     if kind == "chest_coins":
-        return f"宝箱中有 {amount} 金币"
+        return f"Chest contained {amount} gold."
     if kind == "chest_potion":
-        return f"宝箱中有{POTIONS[event['potion']]}药剂"
+        return f"Chest contained a {POTIONS[event['potion']]} Potion."
     if kind == "chest_full":
-        return "背包已满 · 宝箱留下 1 枚金币"
+        return "Inventory full. The chest left 1 gold."
     if kind == "collected":
-        return f"拾到 {amount} 金币"
+        return f"Collected {amount} gold."
     if kind == "trap":
-        return f"宝箱陷阱吞掉 {amount} 金币" if event["trap"] == "gold" else f"宝箱陷阱 · 眩晕 {amount} Tick"
+        return f"A chest trap took {amount} gold." if event["trap"] == "gold" else f"A chest trap stunned you for {amount} ticks."
     if kind == "boss_hit":
-        return f"莫诺陶洛斯命中 · 掉落 {amount} 金币"
+        return f"The Minotaur hit you. You dropped {amount} gold."
     if kind == "bought":
-        label = {"fortune": "收益药剂", "vision": "Boss 和 AI 的视野", "steal": f"窃取 {amount} 金币"}
-        return f"支付 {event['cost']} 金币 · {label[event['product']]}"
+        label = {"fortune": "Fortune Potion", "vision": "Thief Intel", "steal": f"Stole {amount} gold."}
+        return f"Paid {event['cost']} gold · {label[event['product']]}"
     if kind == "used":
-        return f"使用了{POTIONS[event['potion']]}药剂"
+        return f"Used a {POTIONS[event['potion']]} Potion."
     if kind == "used_stun":
-        return f"对{STUN_TARGETS[event['target']]}使用了眩晕药剂"
+        return f"Used a Stun Potion on {STUN_TARGETS[event['target']]}."
     if kind == "stunned_by_ai":
-        return "AI 对你使用了眩晕药剂"
+        return "The AI used a Stun Potion on you."
     if kind == "extracted":
-        return f"你带着 {amount} 金币离开地下城" if event["actor"] == "player" else "AI 已撤离"
+        return f"You extracted with {amount} gold." if event["actor"] == "player" else "AI extracted"
     if kind == "settled":
-        return "本局财富已结算"
-    return {"wall": "路线受墙体阻挡", "collision": "移动发生冲突", "stunned": "眩晕中",
-            "no_chest": "宝箱当前无法开启", "no_coin": "金币当前无法拾取",
-            "no_service": "交易对象已离开或超出距离", "no_potion": "背包中没有这类药剂",
-            "no_stun_target": "所选目标当前不可用",
-            "bag_full": "背包已满", "stale_interaction": "交互目标已变化，请重新按 E",
-            "insufficient_gold": "金币不足", "nothing_to_steal": "当前无法从 AI 窃取金币",
-            "no_exit": "到本局标记的撤离房后按 E 确认", "extracted": "你已撤离"}.get(event.get("reason"), "动作无效")
+        return "Final scores are ready."
+    return {"wall": "A wall blocks the route.", "collision": "Another character blocks that move.", "stunned": "Stunned",
+            "no_chest": "This chest cannot be opened now.", "no_coin": "That gold is unavailable.",
+            "no_service": "The trader is out of reach.", "no_potion": "You do not have that potion.",
+            "no_stun_target": "That target is unavailable.",
+            "bag_full": "Your inventory is full.", "stale_interaction": "That interaction is no longer available. Press E again.",
+            "insufficient_gold": "You do not have enough gold.", "nothing_to_steal": "There is no gold to steal from the AI.",
+            "no_exit": "Go to the shared extraction room and press E.", "extracted": "You have already extracted."}.get(event.get("reason"), "Invalid action.")
 
 
 def find_swipl(explicit):
@@ -739,7 +762,7 @@ def find_swipl(explicit):
             portable = Path(local_app_data) / "RelicRush/swipl/bin/swipl.exe"
             if portable.is_file():
                 return str(portable)
-    raise FileNotFoundError("找不到 SWI-Prolog。请安装后使用 --swipl 指定 swipl 的路径。")
+    raise FileNotFoundError("SWI-Prolog was not found. Install it or specify its executable with --swipl.")
 
 
 def main():

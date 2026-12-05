@@ -5,9 +5,9 @@
             stun_targets/3, remaining/3 ]).
 
 :- use_module(config, [game_parameter/2]).
-:- use_module(world_map, [select_map/1, room/2, room_at/3, room_center/2, base/3,
+:- use_module(world_map, [select_map/1, room/2, position_room/2, room_center/2, base/3,
                           within_sight/3, distance/3, safe_drop/2, passage/3]).
-:- use_module(round_rules, [movement_step/5, travel_in_order/4]).
+:- use_module(movement, [movement_step/5, travel_in_order/4]).
 :- use_module(planner, [plan_route/5]).
 :- use_module(library(random), [getrand/1, setrand/1, random_between/3, random_member/2, random_select/3,
                                random_permutation/2]).
@@ -23,7 +23,7 @@ wealth_rule(vision_price, 2).
 wealth_rule(vision_ticks, 30).
 wealth_rule(steal_percent, 50).
 wealth_rule(steal_fee_percent, 40).
-wealth_rule(trap_stun, 6).
+wealth_rule(trap_stun, Ticks) :- game_parameter(trap_stun_ticks, Ticks).
 wealth_rule(trap_gold_percent, 30).
 wealth_rule(ai_goal, 12).
 wealth_rule(chest_room_percent, 67).
@@ -103,10 +103,8 @@ set_runner(State, Id, Runner, After) :-
 
 remaining(Tick, Until, Left) :- Left is max(0, Until-Tick).
 
-at_room(position(X,Y), Room) :- once(room_at(X,Y,Room)).
-
 visible(From, To, State) :-
-    ( at_room(From,Room), at_room(To,Room) -> true
+    ( position_room(From,Room), position_room(To,Room) -> true
     ; game_parameter(vision_radius, Radius), within_sight(From,To,Radius) ),
     State.status == running.
 
@@ -134,7 +132,7 @@ interaction(State, Id, Runner, option(buy(steal),steal,At,Fee)) :-
     percentage(Runner.gold,steal_fee_percent,Fee).
 
 can_extract(State, Runner, At) :-
-    Runner.explored == true, extraction_point(State,Room,At), at_room(Runner.at,Room).
+    Runner.explored == true, extraction_point(State,Room,At), position_room(Runner.at,Room).
 
 near_npc(State, Kind, From, At) :-
     memberchk(Kind-At, State.npcs),
@@ -174,7 +172,7 @@ wealth_round(Before, Player, Ai, Boss, After, Events) :-
     Tick is Before.tick+1,
     ( 1 is Tick mod 2 -> Ordered = [player-Player,ai-Ai] ; Ordered = [ai-Ai,player-Player] ),
     move_roles(Before,Ordered,Boss,Moved,TravelEvents),
-    % 撤离先于交互和 Boss 攻击，已带出的金币在此锁定。
+    % Extraction locks gold before interactions and Minotaur attacks.
     foldl(extraction(Before),Ordered,stage(Moved,[]),stage(Exited,ExitEvents)),
     foldl(resolve_action(Before),Ordered,stage(Exited,[]),stage(Acted,ActionEvents)),
     boss_phase(Before, Acted, Boss, Hunted, BossEvents),
@@ -235,10 +233,10 @@ vacant_and_depleted(State, Room) :-
     State.supply = supply(Chests,Coins),
     ( memberchk(Room,Chests) -> true ; memberchk(Room,Coins) ),
     \+ spawn_room(State,_,Room),
-    \+ at_room(State.boss.at,Room),
-    \+ ( member(_-Runner,State.actors), Runner.exited == false, at_room(Runner.at,Room) ),
-    \+ ( member(chest(_,At,closed),State.chests), at_room(At,Room) ),
-    \+ ( member(pile(_,At,_),State.piles), at_room(At,Room) ).
+    \+ position_room(State.boss.at,Room),
+    \+ ( member(_-Runner,State.actors), Runner.exited == false, position_room(Runner.at,Room) ),
+    \+ ( member(chest(_,At,closed),State.chests), position_room(At,Room) ),
+    \+ ( member(pile(_,At,_),State.piles), position_room(At,Room) ).
 
 stock_room(Room, In, Out) :-
     In.supply = supply(ChestRooms,CoinRooms),
@@ -253,7 +251,7 @@ stock_room(Room, In, Out) :-
         Out = Stocked.put(_{piles:[Pile|Stocked.piles],next_pile:Next})
     ; Out = Stocked ).
 
-chest_in(Room, chest(_,At,_)) :- at_room(At,Room).
+chest_in(Room, chest(_,At,_)) :- position_room(At,Room).
 
 on_map(Travel, Id) :- memberchk(Id-_,Travel).
 
@@ -266,7 +264,7 @@ runner_proposal(_, Actor, _, travel(Actor.at,Actor.at,none)).
 arrival(Travel, Id-Runner, Id-Next) :-
     ( memberchk(Id-travel(_,At,_),Travel) ->
         once(base(Id,Home,_)),
-        ( at_room(At,Home) -> Explored = Runner.explored ; Explored = true ),
+        ( position_room(At,Home) -> Explored = Runner.explored ; Explored = true ),
         Next = Runner.put(_{at:At,explored:Explored})
     ; Next = Runner ).
 
@@ -358,7 +356,7 @@ purchase(Product, Id, Before, In, Out, Result) :-
       near_npc(Before,Kind,Actor.at,At), memberchk(Kind-At,In.npcs) ->
         deal(Product,Id,In,Traded,Result),
         ( Result = bought(_,_,_,_) ->
-            at_room(At,Room), relocate(Kind,Room,Next),
+            position_room(At,Room), relocate(Kind,Room,Next),
             selectchk(Kind-At,Traded.npcs,Kind-Next,Npcs),
             Out = Traded.put(npcs,Npcs)
         ; Out = Traded )
@@ -431,7 +429,7 @@ returned_to_hunt(State) :-
     Runner.boss_until > 0, Runner.boss_until =:= State.tick.
 
 hunt_distance(From, To, Score) :-
-    at_room(From,Here), at_room(To,Goal), plan_route(none,Here,Goal,Route,_),
+    position_room(From,Here), position_room(To,Goal), plan_route(none,Here,Goal,Route,_),
     route_distance(Route,Here,From,To,Score).
 
 route_distance([], _, From, To, Score) :- axial_distance(From,To,Score).
@@ -444,7 +442,7 @@ route_distance([Next|Rest], Here, From, To, Score) :-
 axial_distance(position(X,Y), position(A,B), Distance) :- Distance is abs(X-A)+abs(Y-B).
 
 boss_phase(Before, In, hunt(Locked,_), Out, Events) :-
-    % 使用药剂先于 Boss 攻击。本轮开始时仍有眩晕的 Boss 也不能攻击。
+    % Potion effects resolve before attacks. An existing Minotaur stun also blocks attacks.
     ( Locked \== none, boss_stunned_until(In.boss,Until), Before.tick >= Until,
       boss_attack_target(Before,In,Locked,Target,Actor) ->
         percentage(Actor.gold,boss_drop_percent,Loss), add_gold(In,Target,-Loss,Reduced),

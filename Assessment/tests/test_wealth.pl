@@ -1,5 +1,6 @@
 :- use_module('../src/wealth_rules').
 :- use_module('../src/wealth_ai', [new_brain/1,next_actions/7]).
+:- use_module('../src/wealth_knowledge', [observe_ai/3]).
 :- use_module('../src/wealth_game', [begin_match/4,advance_match/4,request_json/5]).
 :- use_module('../src/world_map', [base/3,room_at/3,within_sight/3]).
 :- use_module(library(http/json), [atom_json_dict/3]).
@@ -267,6 +268,16 @@ test(ai_can_choose_either_stun_target_by_the_boss_lock) :-
     Trap = Armed.put(boss,Armed.boss.put(target,player)),
     next_actions(Trap,none,Brain,use(stun,opponent),_,_,stun).
 
+test(baseline_cannot_use_private_opponent_timers) :-
+    hunt_state(Opening), change(Opening,ai,_{bag:[stun]},Armed),
+    Visible = Armed.put(boss,Armed.boss.put(target,player)),
+    change(Visible,player,_{boss_until:100,immune_until:100},Private),
+    observe_ai(Visible,Observation,_), observe_ai(Private,Observation,_),
+    new_brain(Brain),
+    next_actions(Visible,none,Brain,Action,_,_,_),
+    next_actions(Private,none,Brain,Action,_,_,_),
+    assertion(Action == use(stun,opponent)).
+
 test(boss_hits_for_sixty_percent_then_switches_and_respects_both_timers) :-
     hunt_state(State),
     boss_target(State,none,player),
@@ -384,6 +395,19 @@ test(stale_menu_does_not_advance_or_spend_a_tick) :-
     atom_json_dict(Json,Packet,[value_string_as(atom)]),
     assertion(Packet.tick == 0),
     assertion(memberchk(_{kind:rejected,reason:stale_interaction},Packet.events)).
+
+test(interleaved_sessions_validate_interactions_on_their_own_map) :-
+    begin_match(none,classic,42,Classic),
+    extraction_point(Classic.world,_,At),
+    change(Classic.world,player,_{at:At,explored:true},World),
+    Session = Classic.put(world,World),
+    interaction_choices(World,player,[option(extract,_,_,_)|_]),
+    begin_match(none,dungeon,43,_),
+    atom_json_dict(Request,_{command:turn,action:_{kind:interact,session:Session.id,tick:0,id:1}},[]),
+    request_json(Request,none,Session,_,Response),
+    atom_json_dict(Response,Packet,[value_string_as(atom)]),
+    assertion(Packet.exited == true),
+    assertion(Packet.tick == 1).
 
 test(ai_can_play_a_bounded_match) :-
     new_state(classic,42,Initial), new_brain(Brain),

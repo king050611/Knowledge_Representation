@@ -2,6 +2,7 @@
           [new_adversary/1, refresh_adversary/2, adversary_feedback/3, adversary_feedback/4,
            adversary_action/6, adversary_action/7, planned_step/5, crossing_target/5]).
 
+:- use_module(movement, [crossing_target/5]).
 :- use_module(config, [game_parameter/2]).
 :- use_module(world_map, [base/3, room/2, room_at/3, room_center/2, passage/3,
                           distance/3, within_sight/3, clear_segment/2, segment_distance/4,
@@ -191,7 +192,7 @@ destination(View, Seen, Target, search) :-
               distance(View.position, Point, Distance) ), Choices),
     keysort(Choices, [_-Target|_]).
 
-% 若遗物恰好在己方基地内被拾起，先出门再按同一交付规则返回。
+% Leave and re-enter the base if the relic was picked up inside it.
 delivery_target(View, Home, Center, Target) :-
     ( View.room == Home ->
         findall(Gap-Outside,
@@ -301,21 +302,3 @@ sidestep(View, position(TX,TY), Enemy, Position) :-
 route_to(_, Here, Goal, route(Goal, Here, Steps, Engine), Steps, Engine, false) :- !.
 route_to(_, Here, Goal, route(Goal, _, [Here|Steps], Engine), Steps, Engine, false) :- !.
 route_to(Backend, Here, Goal, _, Steps, Engine, true) :- plan_route(Backend, Here, Goal, Steps, Engine).
-
-crossing_target(Here, Next, Position, Enemy, Target) :-
-    once(passage(Here, Next, doorway(Axis, Boundary, Low, High))),
-    Mid is (Low+High)/2,
-    Side is (High-Low)/4,
-    Offset is Mid-Side,
-    doorway_positions(Axis, Boundary, Mid, Next, Center, CenterInside),
-    ( distance(Enemy, Center, EnemyDistance), EnemyDistance < 3 ->
-        doorway_positions(Axis, Boundary, Offset, Next, Door, Inside)
-    ; Door = Center, Inside = CenterInside ),
-    ( distance(Position, Door, D), D < 0.01 -> Target = Inside ; Target = Door ).
-
-doorway_positions(x, X, Y, Next, position(X, Y), position(NX, Y)) :-
-    once(room_center(Next, position(CX, _))),
-    NX is X+2*sign(CX-X).
-doorway_positions(y, Y, X, Next, position(X, Y), position(X, NY)) :-
-    once(room_center(Next, position(_, CY))),
-    NY is Y+2*sign(CY-Y).

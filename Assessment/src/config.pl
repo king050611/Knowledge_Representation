@@ -39,7 +39,7 @@ game_parameter(tactic_score(supply), 10).
 game_parameter(supply_deadline, 250).
 game_parameter(tactical_budget, 5).
 
-% 普通攻击取环境交互距离的一半，射程药剂保留三倍强化。
+% Legacy attacks use half the interaction range. The reach potion triples it.
 game_parameter(attack_radius, Radius) :-
     game_parameter(interaction_radius, Interaction), Radius is Interaction / 2.
 game_parameter(boosted_attack_radius, Radius) :-

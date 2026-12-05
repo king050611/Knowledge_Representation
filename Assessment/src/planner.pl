@@ -24,7 +24,7 @@ external_route(Backend, From, Goal, Route) :-
     external_plan(Backend, Domain, write_problem(From,Goal), Actions),
     route_actions(Actions, From, Goal, Route).
 
-% 两个不同角色的路线和任务依赖必须由真实外部规划器给出。
+% The external planner determines both routes and task dependencies.
 plan_team(Backend, Scout-From, Courier-Here, objective(Target,Home), Actions) :-
     Backend \== none, Scout \== Courier,
     room(From,_), room(Here,_), room(Target,_), room(Home,_),

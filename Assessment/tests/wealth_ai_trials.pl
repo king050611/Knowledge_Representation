@@ -1,8 +1,8 @@
 :- use_module('../src/wealth_game', [begin_match/6, advance_match/4]).
 :- use_module('../src/wealth_rules', [runner/3, interaction_choices/3, extraction_point/3, spawn_room/3, visible/3]).
-:- use_module('../src/world_map', [room/2, room_center/2, room_at/3, distance/3]).
+:- use_module('../src/world_map', [room/2, room_center/2, position_room/2, distance/3]).
 :- use_module('../src/planner', [plan_route/5]).
-:- use_module('../src/adversary', [crossing_target/5]).
+:- use_module('../src/movement', [crossing_target/5]).
 :- use_module(library(http/json)).
 
 :- initialization(main, main).
@@ -34,7 +34,7 @@ trial(Map,Seed,Strategy,Backend,Result) :-
 
 run_match(Session,_,Log,Session,Log) :- Session.world.status \== running, !.
 run_match(Session,Visited,Log,End,Totals) :-
-    World = Session.world, runner(World,player,Player), point_room(Player.at,Room),
+    World = Session.world, runner(World,player,Player), position_room(Player.at,Room),
     sort([Room|Visited],Known),
     scripted_action(World,Player,Room,Known,Command),
     advance_match(Command,Session,Next,Events),
@@ -52,7 +52,7 @@ scripted_action(W,P,Here,Visited,Action) :-
         ; move_toward(P.at,Here,Home,Exit,Action) )
     ; member(option(Item,Type,_,_),Options), memberchk(Type,[coin,chest]) ->
         Action = Item
-    ; visible_target(W,P.at,Target), point_room(Target,Room) ->
+    ; visible_target(W,P.at,Target), position_room(Target,Room) ->
         move_toward(P.at,Here,Room,Target,Action)
     ; explore_target(W,Here,Visited,Room,Target) ->
         move_toward(P.at,Here,Room,Target,Action)
@@ -71,8 +71,6 @@ explore_target(W,Here,Known,Room,At) :-
     findall(Len-R, (room(R,_), \+ spawn_room(W,_,R), \+ memberchk(R,Known),
                     plan_route(none,Here,R,Route,_), length(Route,Len)), Options),
     keysort(Options,[_-Room|_]), room_center(Room,At).
-
-point_room(position(X,Y),Room) :- once(room_at(X,Y,Room)).
 
 move_toward(_,Room,Room,position(X,Y),move(X,Y)) :- !.
 move_toward(At,From,To,_,move(X,Y)) :-

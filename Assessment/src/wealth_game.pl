@@ -3,8 +3,7 @@
 
 :- use_module(wealth_rules).
 :- use_module(wealth_ai, [new_brain/2, next_actions/7, record_outcome/5, decision_trace/2]).
-:- use_module(game, [map_view/1]).
-:- use_module(world_map, [room_at/3, map_profile/1, select_map/1, distance/3]).
+:- use_module(world_map, [position_room/2, map_geometry/1, map_profile/1, select_map/1, distance/3]).
 :- use_module(config, [game_parameter/2]).
 :- use_module(player, [player_action/3, text_command/2]).
 :- use_module(library(http/json)).
@@ -74,7 +73,7 @@ handle(Request, Backend, _, Next, Response) :-
     ( get_dict(ai_profile,Request,Strategy) -> true ; Strategy = greedy ),
     ( get_dict(ai_debug,Request,Debug) -> memberchk(Debug,[true,false]) ; Debug = false ),
     begin_match(Backend,Profile,Seed,Strategy,Debug,Next),
-    map_view(LegacyMap), del_dict(opening_rooms,LegacyMap,_,Map),
+    map_geometry(Map),
     reply(Next,Mode,[],Reply),
     Response = Reply.put(_{map:Map,max_ticks:Next.world.limit,seed:Next.world.seed}).
 handle(Request, _, Session, Session, Response) :-
@@ -91,6 +90,7 @@ view_mode(Request, Mode) :-
 
 dispatch(Input, Session, Next, Events) :-
     is_dict(Input), get_dict(kind,Input,interact), !,
+    session_map(Session.world),
     ( get_dict(session,Input,Id), Id == Session.id,
       get_dict(tick,Input,Tick), Tick == Session.world.tick,
       get_dict(id,Input,Index), integer(Index), Index > 0,
@@ -111,7 +111,7 @@ input_action(Input, Action) :- atom(Input), Action = Input.
 
 reply(Session, Mode, Events, Packet) :-
     State = Session.world, session_map(State), Tick = State.tick, runner(State,player,Player), runner(State,ai,Ai),
-    Player.at = position(X,Y), once(room_at(X,Y,Room)),
+    position_room(Player.at,Room),
     coordinates(Player.at,Position),
     remaining(Tick,Player.stunned_until,Stun), remaining(Tick,Player.immune_until,Immune),
     remaining(Tick,Player.sight_until,Sight), remaining(Tick,Player.boss_until,Protection),

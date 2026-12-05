@@ -1,32 +1,42 @@
-# 地下城财富撤离规则
+# Game Design
 
-## 角色与结算
+## Objective and characters
 
-玩家与竞赛 AI 从各自出生房出发，初始各有 1 金币。商人和窃贼提供中立服务。莫诺陶洛斯狩猎两名竞争者，NPC 不会被狩猎。两个地图沿用原有墙、门洞和出生点位置。
+You and the rival AI start with 1 gold each. The Merchant sells Fortune Potions, the Thief offers paid services, and the Minotaur hunts both competitors. The Merchant and Thief are neutral. Competitors can hinder one another with Stun Potions and contest supplies.
 
-每局开场从非出生房间随机选择一个共同撤离房。角色进入该房后可确认撤离。成功撤离后才可观察地图上 AI 和米诺陶洛斯的位置及最近行动。撤离先于同轮交易和攻击，锁定随身金币。两人均撤离或处理完第 300 Tick 后结算。两人都撤离时比较金币，仅一人撤离时该人获胜。无人撤离或分数相同为平局。
+## Map and time
 
-## 开箱与交易
+Classic has eight rooms and Dungeon has eighteen. The game randomly chooses a shared extraction room outside the two spawn rooms. A move, wait or submitted interaction advances one tick. Merely viewing or cancelling an interaction leaves the tick unchanged.
 
-开局独立抽选约三分之二的普通房放一个宝箱、约一半的普通房放一处 1–2 枚金币。地下城开局分别有 10 个宝箱和 7 堆金币，经典小图为 3 个宝箱和 2 堆金币。撤离房全程排除在开局物资和空房补货之外。角色首次离开自己的出生房后，该房转为普通房并生成一处金币和一个宝箱。每 30 Tick 为没有竞争者和 Boss、且物资已领完的物资房补货，补回其原有物资类型。每轮补货之间，每个箱子只能打开一次。双方同轮争抢时沿用奇数轮玩家优先、偶数轮 AI 优先。
+Each runner can move up to 10 units along one axis per tick. Walls constrain movement and interactions. Doorways connect adjacent rooms. When both competitors contest the same item on one tick, the player has priority on odd ticks and the AI on even ticks.
 
-| 结果 | 概率 | 内容 |
+## Supplies
+
+Dungeon starts with ten chests and seven gold piles. Classic starts with three chests and two piles. Initial piles contain 1–2 gold. A spawn room becomes an ordinary supply room once its occupant leaves for the first time and receives one chest and one gold pile. Every 30 ticks, assigned rooms without remaining supplies or an active runner or Minotaur restock their original supply types. The extraction room is excluded from placement and restocking.
+
+| Chest outcome | Chance | Effect |
 | --- | ---: | --- |
-| 金币 | 50% | 均匀随机给 3–8 金币 |
-| 药剂 | 30% | 收益和眩晕药剂各占一半，背包满时箱子留下 1 金币 |
-| 吞金陷阱 | 10% | 吞掉当前金币的 30%，有金币时至少扣 1 枚 |
-| 眩晕陷阱 | 10% | 眩晕 6 Tick，可由短暂的眩晕免疫抵抗 |
+| Gold | 50% | Receive 3–8 gold. |
+| Potion | 30% | Receive a Fortune or Stun Potion with equal probability. A full two-slot inventory leaves 1 gold instead. |
+| Gold trap | 10% | Lose 30% of current gold, rounded down, with a minimum loss of 1 when carrying gold. |
+| Stun trap | 10% | Become stunned for 6 ticks, subject to stun immunity. |
 
-收益药剂生效至下一次获得宝箱金币，同一角色的翻倍不叠加。地面金币可在 10 单位内沿无墙直线拾取。金币掉落和箱子开启不会复制奖励。
+Collect ground gold or open a chest within 10 units and with a clear line of sight. A Fortune Potion doubles the next gold chest reward. The bonus remains active until that reward and does not stack.
 
-玩家和 AI 使用眩晕药剂时选择对手或莫诺陶洛斯，两种目标均可全图指定，眩晕持续 12 Tick。对手必须尚未撤离，且受其现有眩晕免疫影响。药剂造成的眩晕不改变 Boss 的选敌资格，莫诺陶洛斯仍可攻击该角色。命中 Boss 会阻止它在本轮攻击，接下来眩晕期间也会阻止移动。AI 有药剂、能观察到危险时，可眩晕正在逼近自己的 Boss，或眩晕即将被 Boss 追上的玩家。
+## Potions and trading
 
-商人和窃贼都可刷新到任意房间。一次成功交易会把该 NPC 移到另一个房间，失败交易不扣费也不移动 NPC。商人收 3 金币。窃贼视野服务收 2 金币，持续 30 Tick，实时显示购买者的对手和 Boss。窃取服务按付款人支付前余额收取 40%，按尚在地图上的对手当前余额转移 50%。整数金额向下取整，费用可为 0。可偷取金额为 0 或对手已经撤离时交易失败。
+A Stun Potion targets either the opponent or the Minotaur across the map and lasts 12 ticks. The opponent must still be in the dungeon and can resist during stun immunity. A potion that stuns the Minotaur stops its attack that tick and its movement during the stun.
 
-## 移动与 Boss
+- The Merchant charges 3 gold for a Fortune Potion.
+- The Thief charges 2 gold for 30 ticks of private location information about the opponent and Minotaur.
+- The Thief can transfer 50% of the opponent's gold and charge 40% of the buyer's pre-trade gold. Both amounts round down. The trade fails if the opponent has extracted or the transfer would be zero.
 
-玩家与 AI 每 Tick 可沿单轴移动最多 10 单位，通过探索、开箱、抢拾金币和交易竞争。宝箱陷阱造成的眩晕结束后有 5 Tick 的短暂无眩晕期。
+Each successful trade relocates that NPC to a different room.
 
-莫诺陶洛斯每 Tick 可沿单轴移动最多 13 单位，速度是玩家的 130%。选择目标时比较经门洞的路线估计，候选只包括未撤离且无 Boss 保护的玩家或 AI。移动后，若锁定目标位于 11 单位内且无墙阻挡，则发动一次攻击。命中造成 10 Tick 眩晕，较长的现存眩晕继续保留，掉落当时金币的 60%。Boss 会立即锁定下一名可狩猎目标。在这次眩晕结束前，被击中的角色会虚化，Boss 可以穿过该角色。被击中者恢复后有 10 Tick 的 Boss 保护，保护结束时触发重新选目标。暂时没有可狩猎目标时，Boss 原地等待。
+## Minotaur
 
-竞赛 AI 探索未访问的房间，拾取可见金币，开启宝箱，适时购买或使用收益药剂。持有至少 12 金币或接近撤离期限时，优先前往共同撤离房。
+The Minotaur moves up to 13 units per tick. It compares routes through doorways to choose between eligible runners. It can hit within 11 units along a clear line of sight, stun the victim for at least 10 ticks and cause them to drop 60% of their gold, rounded down. It can pass through that victim while they are phased by its hit and can switch to another eligible target. The victim gains a further 10 ticks of Minotaur protection after recovering. When both runners are ineligible the Minotaur waits.
+
+## Extraction and scoring
+
+Leave your spawn room, enter the shared extraction room and press E or use the console interaction menu. Extraction resolves before trading and Minotaur attacks, locks your gold and removes you from the competition. Spectator Mode then reveals the remaining runner and Minotaur activity. The match finishes when both runners extract or tick 300 ends. A sole extracted runner wins. If both extract the larger gold total wins. Equal totals or two unsuccessful extractions result in a draw.

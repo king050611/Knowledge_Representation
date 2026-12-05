@@ -1,0 +1,216 @@
+{
+  "provenance": {
+    "base_commit": "5644fd3fac467e7541fcb0e117fd4eb3ce16cf80",
+    "code_revision": "uncommitted refactor based on base_commit",
+    "rules": "shared exit, sparse supplies, 30-tick restock, 13-unit Minotaur",
+    "environment": {
+      "os": "Windows x64",
+      "swipl": "11.0.1",
+      "python": "3.12.8",
+      "pyperplan": "2.1"
+    }
+  },
+  "map": "dungeon",
+  "first_seed": 42,
+  "external": true,
+  "opponent": "visible nearest loot; return at 12 gold or tick 185",
+  "summary": {
+    "greedy": {
+      "matches": 1,
+      "win_rate": 1.0,
+      "draw_rate": 0.0,
+      "extraction_rate": 1.0,
+      "non_extraction_rate": 0.0,
+      "average_extracted_gold": 18,
+      "average_per_match": {
+        "hits": 4,
+        "loss": 16,
+        "attacks": 0,
+        "stuns": 2,
+        "trades": 1,
+        "rooms": 11,
+        "switches": 26,
+        "replans": 22,
+        "tick": 191
+      },
+      "goal_ticks": {
+        "combat": 0,
+        "explore": 80,
+        "extract": 4,
+        "loot": 48,
+        "survive": 9,
+        "trade": 10
+      },
+      "planning_attempts": 34,
+      "pddl_success_rate": 1.0,
+      "mean_decision_cpu_ms_per_turn": 6.299083769633508,
+      "mean_planning_wall_ms_per_task_plan": 253.3729216631721
+    },
+    "hunter": {
+      "matches": 1,
+      "win_rate": 0.0,
+      "draw_rate": 0.0,
+      "extraction_rate": 0.0,
+      "non_extraction_rate": 1.0,
+      "average_extracted_gold": null,
+      "average_per_match": {
+        "hits": 7,
+        "loss": 27,
+        "attacks": 0,
+        "stuns": 1,
+        "trades": 1,
+        "rooms": 14,
+        "switches": 29,
+        "replans": 28,
+        "tick": 300
+      },
+      "goal_ticks": {
+        "combat": 0,
+        "explore": 76,
+        "extract": 64,
+        "loot": 60,
+        "survive": 23,
+        "trade": 11
+      },
+      "planning_attempts": 39,
+      "pddl_success_rate": 1.0,
+      "mean_decision_cpu_ms_per_turn": 5.833333333333333,
+      "mean_planning_wall_ms_per_task_plan": 264.48903939662836
+    },
+    "survivor": {
+      "matches": 1,
+      "win_rate": 0.0,
+      "draw_rate": 0.0,
+      "extraction_rate": 1.0,
+      "non_extraction_rate": 0.0,
+      "average_extracted_gold": 5,
+      "average_per_match": {
+        "hits": 8,
+        "loss": 40,
+        "attacks": 0,
+        "stuns": 1,
+        "trades": 1,
+        "rooms": 15,
+        "switches": 27,
+        "replans": 32,
+        "tick": 286
+      },
+      "goal_ticks": {
+        "combat": 0,
+        "explore": 132,
+        "extract": 27,
+        "loot": 17,
+        "survive": 22,
+        "trade": 8
+      },
+      "planning_attempts": 42,
+      "pddl_success_rate": 1.0,
+      "mean_decision_cpu_ms_per_turn": 5.299388111888111,
+      "mean_planning_wall_ms_per_task_plan": 256.9028422946022
+    }
+  },
+  "matches": {
+    "greedy": [
+      {
+        "attacks": 0,
+        "decision_ms": 1203.125,
+        "external": 34,
+        "extracted": true,
+        "goals": {
+          "combat": 0,
+          "explore": 80,
+          "extract": 4,
+          "loot": 48,
+          "survive": 9,
+          "trade": 10
+        },
+        "gold": 18,
+        "hits": 4,
+        "loss": 16,
+        "map": "dungeon",
+        "opponent_extracted": true,
+        "pddl": 34,
+        "planning_ms": 8614.679336547852,
+        "plans": 34,
+        "replans": 22,
+        "rooms": 11,
+        "seed": 42,
+        "strategy": "greedy",
+        "stuns": 2,
+        "switches": 26,
+        "tick": 191,
+        "trades": 1,
+        "turns": 191,
+        "winner": "ai"
+      }
+    ],
+    "hunter": [
+      {
+        "attacks": 0,
+        "decision_ms": 1750.0,
+        "external": 39,
+        "extracted": false,
+        "goals": {
+          "combat": 0,
+          "explore": 76,
+          "extract": 64,
+          "loot": 60,
+          "survive": 23,
+          "trade": 11
+        },
+        "gold": null,
+        "hits": 7,
+        "loss": 27,
+        "map": "dungeon",
+        "opponent_extracted": true,
+        "pddl": 39,
+        "planning_ms": 10315.072536468506,
+        "plans": 39,
+        "replans": 28,
+        "rooms": 14,
+        "seed": 42,
+        "strategy": "hunter",
+        "stuns": 1,
+        "switches": 29,
+        "tick": 300,
+        "trades": 1,
+        "turns": 300,
+        "winner": "player"
+      }
+    ],
+    "survivor": [
+      {
+        "attacks": 0,
+        "decision_ms": 1515.6249999999998,
+        "external": 42,
+        "extracted": true,
+        "goals": {
+          "combat": 0,
+          "explore": 132,
+          "extract": 27,
+          "loot": 17,
+          "survive": 22,
+          "trade": 8
+        },
+        "gold": 5,
+        "hits": 8,
+        "loss": 40,
+        "map": "dungeon",
+        "opponent_extracted": true,
+        "pddl": 42,
+        "planning_ms": 10789.919376373291,
+        "plans": 42,
+        "replans": 32,
+        "rooms": 15,
+        "seed": 42,
+        "strategy": "survivor",
+        "stuns": 1,
+        "switches": 27,
+        "tick": 286,
+        "trades": 1,
+        "turns": 286,
+        "winner": "player"
+      }
+    ]
+  }
+}

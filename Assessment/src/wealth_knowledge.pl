@@ -3,9 +3,9 @@
 :- use_module(wealth_rules, [runner/3, visible/3, interaction_choices/3, stun_targets/3,
                             extraction_point/3, spawn_room/3,
                             boss_stun_left/2, remaining/3]).
-:- use_module(world_map, [room_at/3]).
+:- use_module(world_map, [position_room/2]).
 
-% 只有这一层读取真实世界。对手观察只包含位置信息与可观察状态。
+% Project the world into positions and statuses the AI can observe.
 observe_ai(State, View, Ai) :-
     runner(State,ai,Ai), runner(State,player,Player), Tick = State.tick,
     position_room(Ai.at,Room),
@@ -33,14 +33,11 @@ observe_ai(State, View, Ai) :-
                        rooms:[Room],chests:Chests,coins:Coins,npcs:Npcs}.
 
 seen(State, From, To, Sight) :- ( Sight > 0 -> true ; visible(From,To,State) ).
-position_room(position(X,Y), Room) :- once(room_at(X,Y,Room)).
-
-% 房间呈现完整清单。经过门洞看到单件物资不构成整个邻房的清单。
 
 remember_ai(View, Previous, Belief) :-
     ( Previous == none ->
         Old = belief{visited:[],stock:[],player_history:none,boss_history:none,feedback:none,
-                     opened:0,loss:0,steals:0}
+                     steals:0}
     ; Old = Previous ),
     sort([View.room|Old.visited],Visited),
     append([View.chests,View.coins,View.npcs],Current),
@@ -54,6 +51,7 @@ remember_ai(View, Previous, Belief) :-
 
 confirmed(Tick, Fact, fact(Fact,Tick)).
 
+% Only the occupied room provides a complete supply inventory.
 obsolete(View, Current, fact(Fact,Tick)) :-
     ( member(Now,Current), same_subject(Fact,Now)
     ; fact_at(Fact,At), position_room(At,Room), memberchk(Room,View.rooms)
@@ -83,13 +81,11 @@ feedback_ai(Events, Old, Updated) :-
     ; member(collected(ai,_),Events) -> Result = collected
     ; member(boss_hit(ai,_),Events) -> Result = boss_hit
     ; Result = none ),
-    ( member(opened(ai,_),Events) -> Opened is Old.opened+1 ; Opened = Old.opened ),
-    ( member(boss_hit(ai,Gold),Events) -> Loss is Old.loss+Gold ; Loss = Old.loss ),
     ( member(bought(ai,steal,_,_),Events) -> Steals is Old.steals+1 ; Steals = Old.steals ),
     ( member(bought(ai,Service,_,_),Events), service_npc(Service,Kind) ->
         exclude(at_npc(Kind),Old.stock,Stock)
     ; Stock = Old.stock ),
-    Updated = Old.put(_{feedback:Result,opened:Opened,loss:Loss,steals:Steals,stock:Stock}).
+    Updated = Old.put(_{feedback:Result,steals:Steals,stock:Stock}).
 
 service_npc(fortune, merchant).
 service_npc(vision, thief).

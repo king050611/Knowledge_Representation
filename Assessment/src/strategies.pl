@@ -49,7 +49,7 @@ escort_goal(View, position(X,Y)) :-
     ( Steps = [Next|_] -> Point = Next ; Point = Room ),
     room_center(Point,position(X,Center)), Y is Center+12.
 
-% Dijkstra 展开门洞及已知传送门，用已观察到的危险计算正权边。
+% Dijkstra assigns positive costs to doorways and known portals based on observed danger.
 risk_route(View, Start, Goal, Legs, Cost) :-
     empty_heap(Heap), add_to_heap(Heap,0,node(Start,[]),Initial),
     shortest_risk(Initial, [], View, Goal, Reversed, Cost),

@@ -2,10 +2,12 @@
                                attack_status/5, attack_cooldown/3, stun_immunity/3,
                                movement_step/5, travel_in_order/3, travel_in_order/4]).
 
+:- reexport(movement, [movement_step/5, travel_in_order/3, travel_in_order/4]).
+:- use_module(movement, [travel_clear/1]).
 :- use_module(config, [game_parameter/2]).
 :- use_module(roster, [actor_side/3, rivals/3, turn_order/3]).
 :- use_module(world_map, [clear_segment/2, in_base/3, within_sight/3, distance/3,
-                          cardinal_target/3, on_segment/4, legal_position/2]).
+                          legal_position/2]).
 :- use_module(facilities, [attack_reach/2,
                            safe_relic_drop/3, facility_turn/4, attack_path/4,
                            action_target/3, target_fixture/6]).
@@ -91,92 +93,6 @@ portal_destination(Target, Fixtures, From, Destination) :-
 speed(Actor, State, Speed) :-
     ( State.treasure == carried(Actor) -> Key = carry_speed ; Key = move_speed ),
     game_parameter(Key, Speed).
-
-movement_step(From, Target, Speed, To, Blocked) :-
-    ( cardinal_target(From, Target, AxisTarget),
-      bounded_step(From, AxisTarget, Speed, Step),
-      clear_segment(From, Step) -> To = Step, Blocked = none
-    ; distance(From, Target, D), D =:= 0 -> To = From, Blocked = none
-    ; To = From, Blocked = wall ).
-
-bounded_step(From, Target, Speed, To) :-
-    distance(From, Target, D),
-    ( D =< Speed -> To = Target
-    ; Ratio is Speed/D, on_segment(From, Target, Ratio, To)
-    ).
-
-travel_in_order(Order, Proposals, Travel) :-
-    travel_in_order(Order, Proposals, [], Travel).
-
-travel_in_order(Order, Proposals, PassThrough, Travel) :-
-    ( travel_clear(Proposals, PassThrough) -> Travel = Proposals
-    ; maplist(travel_for(Proposals), Order, Ordered),
-      maplist(still_travel, Ordered, Stationary),
-      ( member(_-travel(_,_,portal), Ordered) -> AllowPartial = false ; AllowPartial = true ),
-      ( select_safe_move(Ordered, [], Stationary, PassThrough, Selected) -> true
-      ; AllowPartial == true, select_safe_partial(Ordered, Stationary, PassThrough, Selected) -> true
-      ; Selected = [] ),
-      accept_moves(Ordered, AllowPartial, Selected, Stationary, PassThrough, Travel)
-    ).
-
-travel_for(Proposals, Actor, Actor-Travel) :- memberchk(Actor-Travel, Proposals).
-still_travel(Actor-travel(From,_,_), Actor-travel(From,From,none)).
-
-% 只有可完整执行的移动都受阻时才尝试缩短步长。
-select_safe_move([Actor-Move|Rest], Chosen, Pending, PassThrough, Result) :-
-    ( Move = travel(From,To,_), From \== To,
-      selectchk(Actor-_, Pending, Others),
-      append(Chosen, Others, Occupied),
-      safe_travel(Actor-Move, Occupied, PassThrough) ->
-        Result = [Actor-Move|Chosen]
-    ; select_safe_move(Rest, Chosen, Pending, PassThrough, Result) ).
-
-select_safe_partial([Actor-travel(From,To,_)|Rest], Pending, PassThrough, Result) :-
-    ( From \== To, selectchk(Actor-_, Pending, Others),
-      between(1, 9, Back), Ratio is (10-Back)/10,
-      on_segment(From, To, Ratio, End),
-      safe_travel(Actor-travel(From,End,none), Others, PassThrough) ->
-        Result = [Actor-travel(From,End,none)]
-    ; select_safe_partial(Rest, Pending, PassThrough, Result) ).
-
-accept_moves([], _, Selected, Stationary, _, Travel) :-
-    exclude(travel_selected(Selected), Stationary, Unmoved),
-    append(Selected, Unmoved, Travel).
-accept_moves([Actor-Move|Rest], AllowPartial, Selected, Stationary, PassThrough, Travel) :-
-    exclude(travel_selected(Selected), Stationary, Pending),
-    ( memberchk(Actor-_, Selected) -> Next = Selected
-    ; select_safe_move([Actor-Move], Selected, Pending, PassThrough, Next) -> true
-    ; AllowPartial == true, append(Selected,Pending,Occupied),
-      select_safe_partial([Actor-Move], Occupied, PassThrough, [Actor-Part]) -> Next = [Actor-Part|Selected]
-    ; Next = Selected ),
-    accept_moves(Rest, AllowPartial, Next, Stationary, PassThrough, Travel).
-
-travel_selected(Selected, Actor-_) :- memberchk(Actor-_, Selected).
-
-travel_clear(Travel) :- travel_clear(Travel, []).
-
-travel_clear([], _).
-travel_clear([Move|Rest], PassThrough) :-
-    safe_travel(Move, Rest, PassThrough), travel_clear(Rest, PassThrough).
-
-safe_travel(Actor-travel(From,To,Kind), Others, PassThrough) :-
-    travel_start(Kind, From, To, Start),
-    forall(member(Other-travel(OtherFrom,OtherTo,OtherKind), Others),
-           ( ( memberchk(Actor-Other,PassThrough) ; memberchk(Other-Actor,PassThrough) ) -> true
-           ; travel_start(OtherKind, OtherFrom, OtherTo, OtherStart),
-             paths_clear(Start,To,OtherStart,OtherTo) )).
-
-% 传送仅占用落点。
-travel_start(portal, _, Destination, Destination) :- !.
-travel_start(_, From, _, From).
-
-paths_clear(position(PX, PY), position(QX, QY), position(AX, AY), position(BX, BY)) :-
-    X is PX-AX, Y is PY-AY,
-    DX is QX-BX-X, DY is QY-BY-Y,
-    Speed2 is DX*DX+DY*DY,
-    ( Speed2 =:= 0 -> T = 0 ; T is max(0, min(1, -(X*DX+Y*DY)/Speed2)) ),
-    game_parameter(collision_radius, Min),
-    (X+DX*T)^2+(Y+DY*T)^2 >= Min*Min.
 
 move_outcome(_, rejected(Actor,Reason), _, _, _, _, [rejected(Actor,Reason)]).
 move_outcome(Actor, portal, _, Proposal, _, End, Events) :-
@@ -295,5 +211,5 @@ next_stun(Actor, Hit, Effects, Before, After) :-
     ( Actor == Hit -> game_parameter(stun_ticks, HitStun) ; HitStun = 0 ),
     findall(Duration, member(potion(Actor,Duration), Effects), Potions), sum_list(Potions, PotionStun),
     ( memberchk(trap(Actor,TrapStun), Effects) -> true ; TrapStun = 0 ),
-    % 本轮只递减旧眩晕，陷阱时长从下一次行动开始消耗。
+    % Only existing stuns count down. Trap stuns start with the next action.
     After is max(TrapStun, Remaining+HitStun+PotionStun).

@@ -1,7 +1,7 @@
 :- module(relic_rush_game, [start/0, start/2, start_match/3, start_match/4, play_turn/4, map_view/1, player_view/2]).
 
 :- use_module(world, [initialize_world/0, initialize_world/1, initialize_world/2, world_snapshot/1, apply_round/2, relic_spawn/4]).
-:- use_module(world_map, [room/2, passage/3, base/3, map_profile/1]).
+:- use_module(world_map, [map_geometry/1]).
 :- use_module(knowledge_base, [observe/5, public_events/2, invalidate_memory/2, forget_portals/2]).
 :- use_module(adversary, [new_adversary/1, refresh_adversary/2, adversary_feedback/4,
                          adversary_action/7, planned_step/5]).
@@ -74,7 +74,7 @@ step_match(Command, Session, Next, Events) :-
     Next = Planning.put(_{player:PlayerMemory, view:View, brains:Brains, team_plan:CurrentPlan, decision_seconds:DecisionSeconds,
                           ai_view:Primary.view, ai_trace:Primary.trace, engine:Engine}).
 
-% 决策读取同一个回合快照。同阵营的公开任务可作为本轮后续分配的约束。
+% Use one turn snapshot and account for tasks teammates have already published.
 plan_bots([], _, _, _, [], []).
 plan_bots([Id-Brain|Rest], Session, State, Assigned, [Id-Plan|Plans], [Id-Action|Actions]) :-
     observe(Id, State, Brain.memory, _, Observed),
@@ -183,15 +183,10 @@ private_ai_turn(View, _, Flag) :-
     ( View.treasure == unknown, View.trade.intel \== none -> Flag = true ; Flag = false ).
 
 map_view(Map) :-
-    findall(_{id:Room, bounds:[L,T,R,B], base:Base},
-            ( room(Room, bounds(L,T,R,B)),
-              ( base(Actor, Room, _) -> Base = Actor ; Base = none )
-            ), Rooms),
-    findall(_{rooms:[A,B], axis:Axis, fixed:Fixed, low:Low, high:High},
-            ( passage(A, B, doorway(Axis, Fixed, Low, High)), A @< B ), Doors),
-    findall(Room, relic_spawn(_,Room,_,_), Candidates), list_to_set(Candidates, OpeningRooms),
-    map_profile(Profile), length(Rooms, Count),
-    Map = map{rooms:Rooms, doors:Doors, profile:Profile, room_count:Count, opening_rooms:OpeningRooms}.
+    map_geometry(Geometry),
+    findall(Room, relic_spawn(_,Room,_,_), Candidates),
+    list_to_set(Candidates, OpeningRooms),
+    Map = Geometry.put(opening_rooms, OpeningRooms).
 
 start :- start(classic, seeker).
 

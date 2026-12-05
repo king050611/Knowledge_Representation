@@ -1,15 +1,15 @@
 :- module(relic_rush_wealth_ai, [new_brain/1, new_brain/2, next_actions/7, record_outcome/5, decision_trace/2]).
 
 :- use_module(config, [game_parameter/2]).
-:- use_module(world_map, [room/2, room_at/3, room_center/2, distance/3]).
+:- use_module(world_map, [room/2, position_room/2, room_center/2, distance/3]).
 :- use_module(planner, [plan_route/5, plan_wealth/5]).
-:- use_module(adversary, [crossing_target/5]).
+:- use_module(movement, [crossing_target/5]).
 :- use_module(wealth_rules, [runner/3, interaction_choices/3, extraction_point/3, spawn_room/3,
                             visible/3, boss_target/3, wealth_rule/2,
                             boss_eligible/2, boss_stun_left/2, stun_targets/3]).
 
 :- use_module(wealth_knowledge, [observe_ai/3, remember_ai/3, feedback_ai/3]).
-:- use_module(wealth_decision, [decide/6, profile/1, assess_risk/2, threat/3, risk_way/5]).
+:- use_module(wealth_decision, [decide/6, profile/1, assess_risk/2, threat/3, risk_way/5, hold_margin/1]).
 
 new_brain(Brain) :- new_brain(baseline,Brain).
 
@@ -96,7 +96,7 @@ continuation_close(B,Chosen) :-
     B.plan = [First|_],
     ( First = step(use(fortune),_) -> true
     ; B.candidates = [ranked(Top,_,_)|_], memberchk(ranked(Score,B.goal,_),B.candidates),
-      Top-Score =< 0.32
+      hold_margin(Margin), Top-Score =< Margin
     ; Chosen = job(loot,_,Id,_), B.goal = job(trade,_,fortune(Id),_) ).
 
 consume_arrivals(Room,[cross(Room)|Steps],Steps) :- !.
@@ -283,17 +283,14 @@ choose_stun_target(State, Ai, Target) :-
     ( memberchk(Hunted,[ai,none]), boss_eligible(State,ai), memberchk(boss,Options),
       distance(Ai.at,State.boss.at,Gap), Gap =< Threat ->
         Target = boss
-    ; Hunted == player, memberchk(opponent,Options), boss_eligible(State,player),
+    ; Hunted == player, memberchk(opponent,Options),
       runner(State,player,Player), visible(Ai.at,Player.at,State),
-      State.tick >= Player.immune_until,
       distance(Player.at,State.boss.at,Gap), Gap =< Threat, Target = opponent ).
 
 visible_loot(State, From, key(0,Gap), At) :-
     member(pile(_,At,_),State.piles), visible(From,At,State), distance(From,At,Gap).
 visible_loot(State, From, key(1,Gap), At) :-
     member(chest(_,At,closed),State.chests), visible(From,At,State), distance(From,At,Gap).
-
-position_room(position(X,Y), Room) :- once(room_at(X,Y,Room)).
 
 direct_or_route(act(Action), _, _, _, none, Action, direct).
 direct_or_route(go(Target), Backend, From, Cached, Next, Action, Engine) :-

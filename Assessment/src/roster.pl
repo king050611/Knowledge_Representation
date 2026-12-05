@@ -27,7 +27,7 @@ rivals(State, Actor, Rival) :-
     member(Rival-_, State.actors),
     actor_side(State, Rival, Other), Other \== Side.
 
-% 每轮轮换首位。双角色模式仍由玩家先结算奇数 Tick。
+% Rotate priority. The player acts first on odd ticks in two-runner matches.
 turn_order(State, Tick, Ordered) :-
     pairs_keys(State.actors, Actors),
     length(Actors, Count),

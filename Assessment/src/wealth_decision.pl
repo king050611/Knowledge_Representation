@@ -1,8 +1,8 @@
-:- module(relic_rush_wealth_decision, [profile/1, decide/6, assess_risk/2, threat/3, risk_way/5]).
+:- module(relic_rush_wealth_decision, [profile/1, decide/6, assess_risk/2, threat/3, risk_way/5, hold_margin/1]).
 
 :- use_module(config, [game_parameter/2]).
 :- use_module(wealth_rules, [wealth_rule/2]).
-:- use_module(world_map, [room/2, room_at/3, room_center/2, connected/2, distance/3, passage/3]).
+:- use_module(world_map, [room/2, position_room/2, room_center/2, connected/2, distance/3, passage/3]).
 :- use_module(planner, [plan_route/5]).
 :- use_module(library(heaps)).
 :- use_module(library(pairs), [pairs_values/2]).
@@ -100,7 +100,7 @@ candidate(B, _, job(combat,Gate,intercept,[step(explore,At)]), values(0,2,Win,Ri
     destination(B,At,Gate,Time,Risk),
     Arrival is EnemyTime+Stun-(B.view.tick-Tick),
     Time+1 < Arrival, Arrival-Time =< 14, Time < 23,
-    % 争夺撤离路附近的已见资源，或借助公开可见的 Boss 追击。
+    % Contest known loot near the exit route or exploit a visible Minotaur chase.
     ( B.view.stun_targets \== [], B.view.boss = seen(_,player,0) -> Win = 10
     ; member(fact(coin(_,Coin,_),_),B.stock), position_room(Coin,Gate) -> Win = 7 ),
     Risk < 5.
@@ -141,7 +141,7 @@ trade_value(B,thief,steal,Gain,0,Win) :-
     estimate_enemy(B,Enemy), Fee is V.me.gold*0.4, Theft is Enemy*0.5,
     Gain is Theft-Fee, Gain > 1, Win is min(5,Theft/2).
 
-% 估计依据公开局龄、见过的活动和自身交易反馈，不读取对手余额。
+% Estimate opponent wealth from elapsed time, sightings and trade feedback.
 estimate_enemy(B, Estimate) :-
     V = B.view, ( B.player_history = last(_,_,_) -> Bonus = 2 ; Bonus = 0 ),
     Estimate is min(14, max(1,1+V.tick/16+Bonus-3*B.steals)).
@@ -171,8 +171,6 @@ door_center(From,To,Point) :-
     ( Axis == x -> Point = position(Fixed,Middle) ; Point = position(Middle,Fixed) ).
 
 room_route(Start,Goal,Route) :- plan_route(none,Start,Goal,Route,_).
-
-position_room(position(X,Y), Room) :- once(room_at(X,Y,Room)).
 
 threat(B, Room, Level) :-
     risk_level(B,Room,Risk),
